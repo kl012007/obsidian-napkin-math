@@ -4,7 +4,7 @@ import { copyText } from "./answer";
 import { EditorParts, createEditorExtension, refresh } from "./editor";
 import { LineResult, SheetOptions, evaluateSheet } from "./engine/sheet";
 import { RateService } from "./rates";
-import { CalcBlock, SheetSection } from "./reading";
+import { CalcBlock, DrawnSheet, SheetSection } from "./reading";
 import { DEFAULTS, NapkinSettingTab, Settings, currencyKey } from "./settings";
 import { LANGUAGES, Sheet, findSheets } from "./sheets";
 import { NameSuggest } from "./suggest";
@@ -41,7 +41,13 @@ export default class NapkinMathPlugin extends Plugin {
 			}
 		}
 		this.registerMarkdownPostProcessor((el, ctx) => {
-			if ((ctx.frontmatter as { calc?: unknown } | undefined)?.calc) ctx.addChild(new SheetSection(el, ctx, this));
+			// Exporters and embedded sections can leave the properties out of the text they draw.
+			const properties = (ctx.frontmatter ?? this.app.metadataCache.getCache(ctx.sourcePath)?.frontmatter) as { calc?: unknown } | undefined;
+			if (!properties?.calc) return;
+			if (ctx.getSectionInfo(el)) { ctx.addChild(new SheetSection(el, ctx, this)); return; }
+			const sheet = new DrawnSheet(el, ctx, this);
+			ctx.addChild(sheet);
+			return sheet.match();
 		});
 
 		this.addSettingTab(new NapkinSettingTab(this.app, this));
