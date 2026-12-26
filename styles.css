@@ -44,6 +44,8 @@
 .napkin-row.is-comment, .napkin-comment { color: var(--text-faint); }
 .napkin-item { display: flow-root list-item; }
 
+.napkin-drawn { margin-block: var(--p-spacing); }
+
 /* Calculator key row */
 .markdown-source-view .cm-panels:has(.napkin-keys) { background-color: transparent; border: none; }
 .napkin-keys {

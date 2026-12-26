@@ -52,6 +52,7 @@ Words it doesn't know are skipped, so `$20 for lunch + $5 for coffee` works. Fun
 
 ### Good to know
 
+- Answers are kept when you export or print a note, with Obsidian's **Export to PDF** or with [Note Exporter](https://github.com/kl012007/obsidian-note-exporter).
 - `total` adds the lines above it, back to a heading, blank line or earlier total. An earlier total is carried forward, so a subtotal, then tax, then a total comes out right.
 - When some lines are money, `total` adds only the money.
 - In a whole-note sheet, use `×` or put spaces around `*`. Obsidian reads `2*3*4` as italics.
