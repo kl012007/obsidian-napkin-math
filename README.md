@@ -8,12 +8,12 @@ A notepad calculator for Obsidian, in the spirit of Soulver and Numi. Write math
 
 1. In Obsidian, install **BRAT** from Settings → Community plugins, and turn it on.
 2. Run the command **BRAT: Plugins: Add a beta plugin for testing**.
-3. Enter `kl012007/napkin-math` and choose the latest version.
+3. Enter `kl012007/obsidian-napkin-math` and choose the latest version.
 4. Turn on **Napkin Math** in Settings → Community plugins if BRAT hasn't already.
 
 The steps are the same on phones. BRAT also keeps the plugin up to date.
 
-To install by hand, copy `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/kl012007/napkin-math/releases/latest) into `<vault>/.obsidian/plugins/napkin-math/`.
+To install by hand, copy `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/kl012007/obsidian-napkin-math/releases/latest) into `<vault>/.obsidian/plugins/napkin-math/`.
 
 ## Two ways to use it
 
