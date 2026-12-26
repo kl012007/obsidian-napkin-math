@@ -75,7 +75,7 @@ Everything is worked out on your device. The plugin connects to the internet onl
 
 ## Important Notice
 
-Please keep in mind this is a personal endavour filled with some clanker-slop however any issue reported is always welcome
+Please keep in mind this is a personal endeavour filled with some clanker-slop however any issue reported is always welcome
 
 ## Development
 
