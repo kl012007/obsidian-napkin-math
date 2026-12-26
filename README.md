@@ -8,10 +8,12 @@ A notepad calculator for Obsidian, in the spirit of Soulver and Numi. Write math
 
 1. In Obsidian, install **BRAT** from Settings → Community plugins, and turn it on.
 2. Run the command **BRAT: Plugins: Add a beta plugin for testing**.
-3. Paste this repository's address and choose the latest version.
+3. Enter `kl012007/napkin-math` and choose the latest version.
 4. Turn on **Napkin Math** in Settings → Community plugins if BRAT hasn't already.
 
 The steps are the same on phones. BRAT also keeps the plugin up to date.
+
+To install by hand, copy `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/kl012007/napkin-math/releases/latest) into `<vault>/.obsidian/plugins/napkin-math/`.
 
 ## Two ways to use it
 
@@ -70,6 +72,10 @@ Words it doesn't know are skipped, so `$20 for lunch + $5 for coffee` works. Fun
 Everything is worked out on your device. The plugin connects to the internet only for exchange rates. When a line converts between currencies, it downloads rates from `open.er-api.com` at most twice a day and keeps them for offline use. Nothing from your notes is sent. You can turn this off in settings.
 
 [Rates by Exchange Rate API](https://www.exchangerate-api.com)
+
+## Important Notice
+
+Please keep in mind this is a personal endavour filled with some clanker-slop however any issue reported is always welcome
 
 ## Development
 
