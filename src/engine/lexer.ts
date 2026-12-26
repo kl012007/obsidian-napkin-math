@@ -1,0 +1,190 @@
+import { PHRASE_UNITS, SYMBOLS, Term, currency, lookupUnit } from "./units";
+import { CalcError, DateValue, Options, Value } from "./value";
+
+export type Token = { start: number; end: number; text: string } & (
+	| { type: "number"; n: number; bare: boolean }
+	| { type: "unit"; terms: Term[] }
+	| { type: "money"; terms: Term[] }
+	| { type: "op" }
+	| { type: "word" }
+	| { type: "unknown" }
+	| { type: "value"; value: Value }
+	| { type: "date"; value: DateValue }
+	| { type: "clock"; h: number; m: number; s: number }
+);
+
+/** Words with a fixed meaning in the grammar. */
+const WORDS = new Set((
+	"in to as into of on off per plus minus times divided multiplied by mod and is what whats the a an at for over after from between until till since " +
+	"through each every with without now today tomorrow yesterday time next last half dozen percent squared cubed square root cube " +
+	"total sum subtotal average avg mean count grand prev previous above ans pi tau e hex hexadecimal binary octal scientific fraction " +
+	"dp decimals decimal places digits nearest rounded round thousand million billion trillion " +
+	"monthly yearly annual repayment payment compounding compounded " +
+	"sqrt cbrt abs floor ceil ln log log2 log10 exp sin cos tan asin acos atan min max fact"
+).split(" "));
+
+/** Words that are filler when they turn up in prose: "Dinner at Luigi's $40". */
+export const SOFT = new Set("at for on over a an and from is after the by with to through each every time next last above square places nearest what whats round count total".split(" "));
+
+export const isReserved = (name: string, dollar: string): boolean => {
+	const lc = name.toLowerCase();
+	return WORDS.has(lc) || lc === "grand total" || MONTHS.test(lc) || WEEKDAY.test(lc) || !!lookupUnit(name, dollar);
+};
+
+const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const MONTHS = new RegExp(`^${MONTH}$`, "i");
+const WEEKDAY = /^(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?)$/i;
+const DAY_MONTH = new RegExp(`^(\\d{1,2})(?:st|nd|rd|th)?(?: of)? ${MONTH}\\b\\.?(?:,? (\\d{4})\\b)?`, "i");
+const MONTH_DAY = new RegExp(`^${MONTH}\\.? (\\d{1,2})(?:st|nd|rd|th)?\\b(?!:)(?:,? (\\d{4})\\b)?`, "i");
+const MONTH_YEAR = new RegExp(`^${MONTH}\\.? (\\d{4})\\b`, "i");
+
+/** Cheap test that rules out nearly every word before the full patterns run. */
+const DATE_START = /^(?:\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
+
+function makeDate(y: number, m: number, d: number, hasYear: boolean): DateValue | undefined {
+	const date = new Date(y, m, d);
+	if (date.getMonth() !== m || date.getDate() !== d) return undefined;
+	return { type: "date", ms: date.getTime(), hasTime: false, hasDate: true, hasYear };
+}
+
+function readDate(rest: string, o: Options): { value: DateValue; length: number } | undefined {
+	if (!DATE_START.test(rest)) return undefined;
+	const year = o.now().getFullYear();
+	const month = (s: string) => MONTH_NAMES.indexOf(s.slice(0, 3).toLowerCase());
+	const done = (m: RegExpExecArray, value: DateValue | undefined) => {
+		if (!value) throw new CalcError("That date doesn't exist", true);
+		return { value, length: m[0].length };
+	};
+	let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(rest);
+	if (m) return done(m, makeDate(+m[1]!, +m[2]! - 1, +m[3]!, true));
+	m = /^(\d{1,2})([/.])(\d{1,2})\2(\d{4})(?!\d)/.exec(rest);
+	if (m) {
+		const a = +m[1]!, b = +m[3]!;
+		const dayFirst = m[2] === "." || a > 12 || (o.dayFirst && b <= 12);
+		return done(m, dayFirst ? makeDate(+m[4]!, b - 1, a, true) : makeDate(+m[4]!, a - 1, b, true));
+	}
+	m = DAY_MONTH.exec(rest);
+	if (m) return done(m, makeDate(m[3] ? +m[3] : year, month(m[2]!), +m[1]!, !!m[3]));
+	m = MONTH_DAY.exec(rest);
+	if (m) return done(m, makeDate(m[3] ? +m[3] : year, month(m[1]!), +m[2]!, !!m[3]));
+	m = MONTH_YEAR.exec(rest);
+	if (m) return done(m, makeDate(+m[2]!, month(m[1]!), 1, true));
+	return undefined;
+}
+
+function readNumber(rest: string, o: Options): { n: number; length: number } | undefined {
+	let m = /^0(?:x([0-9a-f]+)|b([01]+)|o([0-7]+))(?![\p{L}\p{Nd}])/iu.exec(rest);
+	if (m) return { n: parseInt(m[1] ?? m[2] ?? m[3]!, m[1] ? 16 : m[2] ? 2 : 8), length: m[0].length };
+	const pattern = o.commaDecimal
+		? /^(?:\d{1,3}(?:\.\d{3})+(?![\d.])|\d+)?(?:,\d+|(?:\.\d+))?(?:e[+-]?\d+(?![\p{L}\d]))?/iu
+		: /^(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)?(?:\.\d+)?(?:e[+-]?\d+(?![\p{L}\d]))?/iu;
+	m = pattern.exec(rest);
+	if (!m || !/^[.,]?\d/.test(m[0])) return undefined;
+	let text = m[0];
+	if (o.commaDecimal) {
+		// 1.234 and 1.234,5 use dots as separators; 1.5 is forgiven as a decimal.
+		if (/^\d{1,3}(\.\d{3})+(,|e|$)/i.test(text)) text = text.replace(/\./g, "");
+		text = text.replace(",", ".");
+	} else text = text.replace(/,/g, "");
+	return { n: Number(text), length: m[0].length };
+}
+
+const SYMBOL = new RegExp(`^(?:${SYMBOLS.map(([symbol]) => symbol.replace("$", "\\$")).join("|")})`);
+const SYMBOL_CODES = new Map(SYMBOLS);
+const PHRASE = new RegExp(`^(?:${PHRASE_UNITS.join("|")})(?![\\p{L}\\p{Nd}])`, "iu");
+
+export interface Name { name: string; value: Value }
+
+/** `names` are the sheet's variables and labels, longest first. */
+export function tokenize(src: string, names: Name[], o: Options): Token[] {
+	const tokens: Token[] = [];
+	const lowered = src.toLowerCase();
+	let i = 0;
+	const push = (length: number, rest: object): void => {
+		tokens.push({ start: i, end: i + length, text: src.slice(i, i + length), ...rest } as Token);
+		i += length;
+	};
+	scan: while (i < src.length) {
+		const ch = src[i]!, rest = src.slice(i), prev = tokens[tokens.length - 1];
+		if (/\s/.test(ch)) { i++; continue; }
+		const boundary = i === 0 || !/[\p{L}\p{Nd}_]/u.test(src[i - 1]!);
+		const attached = prev?.type === "number" && prev.end === i;
+
+		if (/[\p{L}_]/u.test(ch) && (boundary || attached)) {
+			// "5 days" means days even when a line is labelled "Days".
+			const word = /^[\p{L}_]+/u.exec(rest)![0];
+			const unitFirst = prev?.type === "number" && !!lookupUnit(word, o.dollar);
+			if (!unitFirst) {
+				for (const { name, value } of names) {
+					if (lowered.startsWith(name, i) && !/[\p{L}\p{Nd}_]/u.test(src[i + name.length] ?? "")) {
+						push(name.length, { type: "value", value });
+						continue scan;
+					}
+				}
+			}
+		}
+		const date = boundary && /[\p{L}\d]/u.test(ch) && prev?.text !== "/" ? readDate(rest, o) : undefined;
+		if (date) { push(date.length, { type: "date", value: date.value }); continue; }
+
+		if (/\d/.test(ch) && boundary) {
+			const clock = /^(\d{1,2})(?::([0-5]\d)(?::([0-5]\d))?)?(?:\s?([ap])\.?m\b\.?)?/i.exec(rest);
+			if (clock && (clock[2] || clock[4])) {
+				let h = +clock[1]!;
+				const valid = clock[4] ? h >= 1 && h <= 12 : h < 24;
+				if (valid && !/[\d:]/.test(rest[clock[0].length] ?? "")) {
+					if (clock[4]) h = (h % 12) + (clock[4].toLowerCase() === "p" ? 12 : 0);
+					push(clock[0].length, { type: "clock", h, m: +(clock[2] ?? 0), s: +(clock[3] ?? 0) });
+					continue;
+				}
+			}
+		}
+		if (/[\d.,]/.test(ch)) {
+			const num = readNumber(rest, o);
+			if (num) {
+				const symbolBefore = prev?.type === "money" && prev.end === i;
+				const tail = rest.slice(num.length);
+				// 5k and $3M scale the number; "5 m" and "5m" stay metres, but "$5m" is money.
+				const scale = /^(k|M|bn|mn|tn)(?![\p{L}\p{Nd}])/u.exec(tail) ?? (symbolBefore ? /^([mbtK])(?![\p{L}\p{Nd}])/u.exec(tail) : null);
+				const by = scale ? { k: 1e3, m: 1e6, b: 1e9, t: 1e12 }[scale[1]![0]!.toLowerCase()]! : 1;
+				push(num.length + (scale?.[0].length ?? 0), { type: "number", n: num.n * by, bare: true });
+				continue;
+			}
+		}
+		const symbol = SYMBOL.exec(rest)?.[0];
+		if (symbol && (boundary || !/[A-Z]/.test(symbol))) {
+			push(symbol.length, { type: "money", terms: [{ unit: currency(SYMBOL_CODES.get(symbol)!, o.dollar)!, pow: 1 }] });
+			continue;
+		}
+		if (/[\p{L}_°µ]/u.test(ch)) {
+			const phrase = PHRASE.exec(rest)?.[0];
+			if (phrase) { push(phrase.length, { type: "unit", terms: lookupUnit(phrase, o.dollar)! }); continue; }
+			// Letters only after a number, so "1h30m" splits; otherwise names may hold digits.
+			let word = (attached ? /^[°µ]?[\p{L}_]*/u : /^[°µ]?[\p{L}_][\p{L}\p{Nd}_'’]*|^°/u).exec(rest)![0];
+			const squared = /^(\p{L}+)[23]$/u.exec(word); // m2, cm3: leave the digit for the parser
+			if (squared && lookupUnit(squared[1]!, o.dollar)?.[0]!.unit.dims.L) word = squared[1]!;
+			const clean = word.replace(/['’]s?$/, "");
+			const terms = lookupUnit(clean, o.dollar);
+			const lc = word.toLowerCase().replace(/['’]/g, "");
+			const isWord = WORDS.has(lc) || WEEKDAY.test(lc);
+			const called = /^\s*\(/.test(src.slice(i + word.length)) && prev?.type !== "number"; // min(3, 4)
+			if (/^x$/i.test(word) && prev) push(1, { type: "op", text: "*" });
+			else if (isWord && !(terms && (lc === "in" || (lc === "min" && !called)))) {
+				tokens.push({ type: "word", start: i, end: i + word.length, text: lc });
+				i += word.length;
+			} else if (terms) push(word.length, { type: "unit", terms });
+			else push(word.length, { type: "unknown" });
+			continue;
+		}
+		const op = /^(\*\*|->|→|[-+*/^%()!;,×÷−–·²³√])/.exec(rest)?.[0];
+		if (op) {
+			const text = { "**": "^", "×": "*", "·": "*", "÷": "/", "−": "-", "–": "-", ";": ",", "->": "to", "→": "to" }[op] ?? op;
+			tokens.push({ type: text === "to" ? "word" : "op", start: i, end: i + op.length, text });
+			i += op.length;
+			continue;
+		}
+		if (/[.?!,'’"“”:…]/.test(ch) || /[^\p{L}\p{Nd}=<>|&~@#[\]{}\\]/u.test(ch)) { i++; continue; } // punctuation and emoji
+		throw new CalcError(`Unexpected "${ch}"`);
+	}
+	return tokens;
+}

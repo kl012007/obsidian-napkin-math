@@ -1,0 +1,9 @@
+{
+	"id": "napkin-math",
+	"name": "Napkin Math",
+	"version": "0.1.0",
+	"minAppVersion": "1.5.7",
+	"description": "A notepad calculator. Write math in plain language and see the answer beside each line, with variables, units, currencies, percentages and dates.",
+	"author": "Napkin Math contributors",
+	"isDesktopOnly": false
+}

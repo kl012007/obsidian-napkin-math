@@ -1,0 +1,36 @@
+name: Release
+
+# Publishes a release whenever manifest.json on main has a version that isn't released yet.
+# BRAT installs from these releases.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./manifest.json').version")
+          if gh release view "$version" > /dev/null 2>&1; then
+            echo "Version $version is already released. Bump the version to publish again."
+            exit 0
+          fi
+          gh release create "$version" main.js manifest.json styles.css --target "$GITHUB_SHA" --title "$version" --generate-notes
