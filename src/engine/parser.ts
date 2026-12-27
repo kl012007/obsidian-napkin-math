@@ -52,12 +52,28 @@ export function evaluate(src: string, ctx: Context): Result {
 		const kept = tokens.filter(keep);
 		if (!kept.length || (kept.length < tokens.length && missingOperand(tokens, keep))) continue;
 		try {
-			return new Parser(src, kept, ctx).run();
+			const result = new Parser(src, kept, ctx).run();
+			const unit = kept.length < tokens.length ? unknownUnit(tokens) : undefined;
+			if (unit) throw new CalcError(`Don't know the unit "${unit}"`, true);
+			return result;
 		} catch (e) {
 			if (!(e instanceof CalcError) || e.shown) throw e;
 		}
 	}
 	return fail();
+}
+
+/** The "btc" in "1 btc in usd". Skipping it would turn 1 bitcoin into $1. */
+function unknownUnit(tokens: Token[]): string | undefined {
+	for (let i = 0; i < tokens.length; i++) {
+		if (tokens[i]!.type !== "number" || tokens[i + 1]?.type !== "unknown" || tokens[i - 1]?.type === "money") continue;
+		let j = i + 1;
+		while (tokens[j]?.type === "unknown") j++;
+		const into = tokens[j], target = tokens[j + 1];
+		const converts = !!into && (into.type === "word" || into.type === "unit") && ["in", "to", "as", "into"].includes(into.text.toLowerCase());
+		if (converts && (target?.type === "unit" || target?.type === "money")) return tokens[i + 1]!.text;
+	}
+	return undefined;
 }
 
 /** True when a skipped word was standing where a value belongs, as in "rent * 2" with no rent. */

@@ -70,6 +70,16 @@ function unitFactor(unit: Unit, o: Options): number {
 	return 1 / rate;
 }
 
+/**
+ * Drops the noise that adding decimals leaves behind, so $0.30 - $0.10 - $0.20 is exactly zero.
+ * `size` is the largest number that went in: digits more than 15 places below it mean nothing.
+ */
+function tidy(n: number, size: number): number {
+	const places = 14 - Math.floor(Math.log10(size));
+	return places >= 0 && places <= 100 && !Number.isInteger(n) ? Number(n.toFixed(places)) || 0 : n;
+}
+const plus = (a: number, b: number): number => tidy(a + b, Math.max(Math.abs(a), Math.abs(b)));
+
 /** Multiplier from `from` to `to`. Identical currencies cancel without needing a rate. */
 function factorBetween(from: Term[], to: Term[], o: Options): number {
 	const net = new Map<Unit, number>();
@@ -91,8 +101,8 @@ export function convert(q: Quantity, to: Term[], o: Options): Quantity {
 	}
 	const a = q.terms[0]!, b = to[0]!;
 	if (q.terms.length === 1 && to.length === 1 && a.pow === 1 && b.pow === 1 && a.unit !== b.unit && (a.unit.offset || b.unit.offset)) {
-		const kelvin = q.n * a.unit.factor + (a.unit.offset ?? 0);
-		return qty((kelvin - (b.unit.offset ?? 0)) / b.unit.factor, to);
+		const kelvin = plus(q.n * a.unit.factor, a.unit.offset ?? 0);
+		return qty(plus(kelvin, -(b.unit.offset ?? 0)) / b.unit.factor, to);
 	}
 	return qty(q.n * factorBetween(q.terms, to, o), to);
 }
@@ -150,17 +160,17 @@ export function power(a: Value, b: Value): Quantity {
 export function add(a: Value, b: Value, sign: 1 | -1, o: Options): Value {
 	if (a.type === "date" || b.type === "date") return addDates(a, b, sign, o);
 	if (b.type === "percent") {
-		if (a.type === "percent") return { type: "percent", n: a.n + sign * b.n };
+		if (a.type === "percent") return { type: "percent", n: plus(a.n, sign * b.n) };
 		return qty(a.n * (1 + (sign * b.n) / 100), a.terms, a.format);
 	}
 	const x = scalar(a), y = scalar(b);
-	if (!x.terms.length) return qty(x.n + sign * y.n, y.terms, y.format);
-	if (!y.terms.length) return qty(x.n + sign * y.n, x.terms, x.format);
+	if (!x.terms.length) return qty(plus(x.n, sign * y.n), y.terms, y.format);
+	if (!y.terms.length) return qty(plus(x.n, sign * y.n), x.terms, x.format);
 	if (!sameDims(dimsOf(x.terms), dimsOf(y.terms))) {
 		throw new CalcError(`Can't ${sign > 0 ? "add" : "subtract"} ${describe(y.terms)} ${sign > 0 ? "to" : "from"} ${describe(x.terms)}`, true);
 	}
 	// 20 °C + 5 °F means a 5 °F step, so convert by factor and ignore offsets.
-	return qty(x.n + sign * y.n * factorBetween(y.terms, x.terms, o), x.terms, x.format ?? y.format);
+	return qty(plus(x.n, sign * y.n * factorBetween(y.terms, x.terms, o)), x.terms, x.format ?? y.format);
 }
 
 // ---------------------------------------------------------------- dates

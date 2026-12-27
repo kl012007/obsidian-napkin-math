@@ -115,3 +115,23 @@ test("never throws and stays fast on arbitrary text", () => {
 	for (let i = 0; i < lines.length; i += 50) run(lines.slice(i, i + 50).join("\n"));
 	assert.ok(Date.now() - start < 20000);
 });
+
+test("adding and subtracting leaves no noise behind", () => {
+	const exact: [string, string][] = [
+		["$0.30 - $0.10 - $0.20", "$0.00"], ["0.1 + 0.2 - 0.3", "0"], ["100.3 - 100 - 0.3", "0"], ["1/3 + 1/3 + 1/3 - 1", "0"], ["32 F in C", "0 °C"], ["0.3 km - 300 m", "0 km"],
+		["10.1% - 10% - 0.1%", "0%"],
+		// Small and large answers that are real have to survive.
+		["1.0000001 - 1", "0.0000001"], ["0.0004 - 0.0003", "0.0001"], ["9007199254740991 - 9007199254740990", "1"], ["1e-12 - 5e-13", "5e-13"], ["1e20 + 1", "1e20"],
+	];
+	for (const [line, want] of exact) assert.deepEqual(run(line), [want], line);
+	assert.deepEqual(run("Paid: $0.30\nBack: -$0.10\nBack: -$0.20\ntotal").at(-1), "$0.00");
+});
+
+test("a unit it doesn't know is not skipped when converting", () => {
+	assert.deepEqual(run("1 btc in usd"), ['Don\'t know the unit "btc"']);
+	assert.deepEqual(run("5 dogecoin to €"), ['Don\'t know the unit "dogecoin"']);
+	assert.deepEqual(run("3 foo in km"), ['Don\'t know the unit "foo"']);
+	assert.deepEqual(run("$20 lunch in eur"), ["€16.00"]);
+	assert.deepEqual(run("20 usd lunch in eur"), ["€16.00"]);
+	assert.deepEqual(run("3 cats"), ["3"]);
+});

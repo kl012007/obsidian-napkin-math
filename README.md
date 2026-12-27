@@ -48,7 +48,7 @@ Tap an answer to copy it. **Copy sheet with answers** copies all lines of a shee
 | Rounding and formats | `10/3 to 4 dp` · `37 to nearest 5` · `0.75 as fraction` · `255 in hex` |
 | Comments | `$40 // birthday dinner` · `$40 "for two"` |
 
-Words it doesn't know are skipped, so `$20 for lunch + $5 for coffee` works. Functions with several values take commas or semicolons: `max(3; 9)`.
+Words it doesn't know are skipped, so `$20 for lunch + $5 for coffee` works. The exception is a unit it doesn't know: `1 btc in usd` says so instead of guessing. Functions with several values take commas or semicolons: `max(3; 9)`.
 
 ### Good to know
 
