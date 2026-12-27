@@ -60,6 +60,9 @@ def("mi", L, 1609.344, "mile,miles");
 def("nmi", L, 1852, "nautical mile,nautical miles");
 def("light year", L, 9.4607304725808e15, "ly,lightyear,lightyears", "light years");
 def("AU", L, 149597870700, "astronomical units");
+// Screen sizes, at the 96 pixels per inch and 16 pixel em that CSS uses
+def("px", L, 0.0254 / 96, "pixel,pixels");
+def("em", L, (0.0254 / 96) * 16, "");
 // Area (m²)
 def("ha", A, 10000, "hectare,hectares");
 def("acre", A, 4046.8564224, "", "acres");
@@ -83,9 +86,13 @@ def("µg", M, 1e-9, "ug,mcg,microgram,micrograms");
 def("t", M, 1000, "tonne,tonnes,metric ton,metric tons");
 def("lb", M, 0.45359237, "lbs,pound,pounds");
 def("oz", M, 0.028349523125, "ounce,ounces");
+def("troy oz", M, 0.0311034768, "troy ounce,troy ounces,ozt,oz t");
 def("stone", M, 6.35029318, "");
-def("ton", M, 907.18474, "", "tons");
+def("ton", M, 907.18474, "short ton,short tons", "tons");
+def("long ton", M, 1016.0469088, "", "long tons");
 // Time (second). A year is 365 days, so $99/month × 1 year is exactly 12 months.
+def("ns", T, 1e-9, "nanosecond,nanoseconds");
+def("µs", T, 1e-6, "microsecond,microseconds");
 def("ms", T, 0.001, "millisecond,milliseconds");
 def("sec", T, 1, "s,secs,second,seconds");
 def("min", T, 60, "mins,minute,minutes");
@@ -202,6 +209,7 @@ export function currencySymbol(code: string, dollar: string): string | undefined
 
 /** Look a word up as a unit or currency. */
 export function lookupUnit(word: string, dollar: string): Term[] | undefined {
+	word = word.replace("μ", "µ"); // the Greek letter and the micro sign look the same
 	const hit = exact.get(word);
 	if (hit) return hit;
 	const lc = word.toLowerCase();

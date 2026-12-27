@@ -1,7 +1,13 @@
 import { PHRASE_UNITS, SYMBOLS, Term, currency, lookupUnit } from "./units";
 import { CalcError, DateValue, Options, Value } from "./value";
 
-export type Token = { start: number; end: number; text: string } & (
+export type Token = {
+	start: number;
+	end: number;
+	text: string;
+	/** A word before this one was skipped. */
+	gap?: boolean;
+} & (
 	| { type: "number"; n: number; bare: boolean }
 	| { type: "unit"; terms: Term[] }
 	| { type: "money"; terms: Term[] }
@@ -20,11 +26,15 @@ const WORDS = new Set((
 	"total sum subtotal average avg mean count grand prev previous above ans pi tau e hex hexadecimal binary octal scientific fraction " +
 	"dp decimals decimal places digits nearest rounded round thousand million billion trillion " +
 	"monthly yearly annual repayment payment compounding compounded " +
-	"sqrt cbrt abs floor ceil ln log log2 log10 exp sin cos tan asin acos atan min max fact"
+	"hundred sqrt cbrt abs floor ceil ln log log2 log10 exp sin cos tan asin acos atan arcsin arccos arctan " +
+	"sind cosd tand asind acosd atand sinh cosh tanh asinh acosh atanh min max fact"
 ).split(" "));
 
+/** Words that only mean something inside a phrase, such as "rounded up". A line may still be labelled "Up". */
+const PHRASE_WORDS = new Set("up down base".split(" "));
+
 /** Words that are filler when they turn up in prose: "Dinner at Luigi's $40". */
-export const SOFT = new Set("at for on over a an and from is after the by with to through each every time next last above square places nearest what whats round count total".split(" "));
+export const SOFT = new Set("at for on over a an and from is after the by with to through each every time next last above square places nearest what whats round count total up down base".split(" "));
 
 export const isReserved = (name: string, dollar: string): boolean => {
 	const lc = name.toLowerCase();
@@ -124,6 +134,12 @@ export function tokenize(src: string, names: Name[], o: Options): Token[] {
 				}
 			}
 		}
+		const power = boundary && /^(?:raised )?to the power(?: of)?(?![\p{L}\p{Nd}])/iu.exec(rest)?.[0];
+		if (power) {
+			tokens.push({ type: "op", start: i, end: i + power.length, text: "^" });
+			i += power.length;
+			continue;
+		}
 		const date = boundary && /[\p{L}\d]/u.test(ch) && prev?.text !== "/" ? readDate(rest, o) : undefined;
 		if (date) { push(date.length, { type: "date", value: date.value }); continue; }
 
@@ -166,9 +182,12 @@ export function tokenize(src: string, names: Name[], o: Options): Token[] {
 			const clean = word.replace(/['’]s?$/, "");
 			const terms = lookupUnit(clean, o.dollar);
 			const lc = word.toLowerCase().replace(/['’]/g, "");
-			const isWord = WORDS.has(lc) || WEEKDAY.test(lc);
+			const isWord = WORDS.has(lc) || PHRASE_WORDS.has(lc) || WEEKDAY.test(lc);
 			const called = /^\s*\(/.test(src.slice(i + word.length)) && prev?.type !== "number"; // min(3, 4)
-			if (/^x$/i.test(word) && prev) push(1, { type: "op", text: "*" });
+			if (attached && /^(?:st|nd|rd|th)s?$/.test(lc) && tokens[tokens.length - 2]?.text === "nearest") {
+				tokens.push({ type: "word", start: i, end: i + word.length, text: "th" }); // nearest 16th
+				i += word.length;
+			} else if (/^x$/i.test(word) && prev) push(1, { type: "op", text: "*" });
 			else if (isWord && !(terms && (lc === "in" || (lc === "min" && !called)))) {
 				tokens.push({ type: "word", start: i, end: i + word.length, text: lc });
 				i += word.length;

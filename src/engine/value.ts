@@ -29,7 +29,14 @@ export interface Options {
 
 export type Format = { kind: "hex" | "bin" | "oct" | "sci" | "fraction" } | { kind: "places"; places: number } | { kind: "split"; units: Unit[] };
 
-export interface Quantity { type: "quantity"; n: number; terms: Term[]; format?: Format }
+export interface Quantity {
+	type: "quantity";
+	n: number;
+	terms: Term[];
+	format?: Format;
+	/** What "3 months 5 days" was made of, so a date can move by whole months and then by days. */
+	parts?: Quantity[];
+}
 export interface Percent { type: "percent"; n: number }
 export interface DateValue {
 	type: "date";
@@ -219,6 +226,7 @@ function addDates(a: Value, b: Value, sign: 1 | -1, o: Options): Value {
 	}
 	const date = a as DateValue;
 	if (b.type === "percent") throw new CalcError("Can't add a percentage to a date", true);
+	if (b.parts) return b.parts.reduce<Value>((d, part) => addDates(d, part, sign, o), date);
 	const unit = b.terms.length === 1 && b.terms[0]!.pow === 1 ? b.terms[0]!.unit : undefined;
 	if (b.terms.length && !sameDims(dimsOf(b.terms), { T: 1 }) && unit?.id !== "workday") throw new CalcError(`Can't add ${describe(b.terms)} to a date`, true);
 
@@ -289,6 +297,12 @@ export function roundTo(n: number, places: number): number {
 	if (abs >= 1e15) return n;
 	const shifted = Math.round(Number(`${Number(abs.toPrecision(15))}e${places}`) || Number((abs * 10 ** places).toPrecision(15)));
 	return Math.sign(n) * (shifted / 10 ** places);
+}
+
+/** The multiple of `step` nearest to `n`, or the next one up (1) or down (-1). */
+export function roundToStep(n: number, step: number, direction: number): number {
+	const count = Number((n / step).toPrecision(14)); // 0.3 / 0.1 is 2.9999999999999996
+	return Number(((direction > 0 ? Math.ceil(count) : direction < 0 ? Math.floor(count) : roundTo(count, 0)) * step).toPrecision(15));
 }
 
 const SUPER: Record<string, string> = { "-": "⁻", ".": "·", 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹" };

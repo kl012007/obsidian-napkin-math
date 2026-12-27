@@ -1,7 +1,7 @@
 import { Name, SOFT, Token, tokenize } from "./lexer";
 import { Term, Unit, unitById } from "./units";
 import {
-	CalcError, DateValue, Format, Options, Quantity, Value, add, convert, difference, dimsOf, divide, isTime, multiply, power, qty, roundTo, sameDims, workdaysBetween,
+	CalcError, DateValue, Format, Options, Quantity, Value, add, convert, difference, dimsOf, divide, isTime, multiply, power, qty, roundTo, roundToStep, sameDims, workdaysBetween,
 } from "./value";
 import { asLocal, matchZone, wallClockIn } from "./zones";
 
@@ -21,11 +21,15 @@ export interface Result {
 const FUNCTIONS: Record<string, (n: number) => number> = {
 	sqrt: Math.sqrt, cbrt: Math.cbrt, abs: Math.abs, floor: Math.floor, ceil: Math.ceil, round: (n) => roundTo(n, 0), ln: Math.log, log: Math.log10,
 	log10: Math.log10, log2: Math.log2, exp: Math.exp, sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan, fact: factorial,
+	sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh, asinh: Math.asinh, acosh: Math.acosh, atanh: Math.atanh,
 };
+const ALIASES: Record<string, string> = { arcsin: "asin", arccos: "acos", arctan: "atan" };
+/** These give an angle. */
+const INVERSE = new Set(["asin", "acos", "atan"]);
 const KEEPS_UNIT = new Set(["abs", "floor", "ceil", "round"]);
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const AGGREGATES: Record<string, Aggregate> = { total: "sum", sum: "sum", subtotal: "sum", average: "average", avg: "average", mean: "average", count: "count" };
-const SCALES: Record<string, number> = { thousand: 1e3, million: 1e6, billion: 1e9, trillion: 1e12, dozen: 12 };
+const SCALES: Record<string, number> = { hundred: 100, thousand: 1e3, million: 1e6, billion: 1e9, trillion: 1e12, dozen: 12 };
 
 function factorial(n: number): number {
 	if (n < 0 || !Number.isInteger(n)) throw new CalcError("Factorials need a whole number", true);
@@ -43,47 +47,103 @@ const fail = (): never => { throw new CalcError("Not math"); };
 export function evaluate(src: string, ctx: Context): Result {
 	const tokens = tokenize(src, ctx.names, ctx.options);
 	if (!tokens.length) fail();
-	const filters: ((t: Token) => boolean)[] = [
-		() => true,
-		(t) => t.type !== "unknown",
-		(t) => t.type !== "unknown" && !(t.type === "word" && SOFT.has(t.text)),
-	];
-	for (const keep of filters) {
-		const kept = tokens.filter(keep);
-		if (!kept.length || (kept.length < tokens.length && missingOperand(tokens, keep))) continue;
+	const attempt = (list: Token[]): Result | undefined => {
 		try {
-			const result = new Parser(src, kept, ctx).run();
-			const unit = kept.length < tokens.length ? unknownUnit(tokens) : undefined;
-			if (unit) throw new CalcError(`Don't know the unit "${unit}"`, true);
-			return result;
+			return new Parser(src, list, ctx).run();
 		} catch (e) {
 			if (!(e instanceof CalcError) || e.shown) throw e;
+			return undefined;
 		}
+	};
+	const exact = attempt(tokens);
+	if (exact) return exact;
+	if (needsEveryWord(tokens)) fail();
+
+	const rest = withoutComments(tokens);
+	const known = (t: Token, i: number): boolean => {
+		const before = rest[i - 1]?.type === "unknown";
+		if (before && t.type === "word" && t.text === "time") return false; // "cooking time" isn't the time now
+		if (before && isIn(t) && rest[i + 1]?.type === "unknown") return false; // "lunch in Rome" isn't inches
+		return t.type !== "unknown";
+	};
+	for (const keep of [known, (t: Token, i: number) => known(t, i) && !(t.type === "word" && SOFT.has(t.text))]) {
+		const flags = rest.map(keep);
+		if (!flags.includes(true) || missingOperand(rest, flags)) continue;
+		const kept = rest.flatMap((t, i) => (!flags[i] ? [] : i > 0 && !flags[i - 1] ? [{ ...t, gap: true }] : [t]));
+		const result = attempt(kept);
+		if (!result) continue;
+		if (kept.length < rest.length) checkSkipped(src, rest, result.value);
+		return result;
 	}
 	return fail();
 }
 
-/** The "btc" in "1 btc in usd". Skipping it would turn 1 bitcoin into $1. */
-function unknownUnit(tokens: Token[]): string | undefined {
+const isIn = (t: Token | undefined): boolean => t?.type === "unit" && t.text.toLowerCase() === "in";
+const converts = (t: Token | undefined): boolean => isIn(t) || (t?.type === "word" && ["in", "to", "as", "into"].includes(t.text));
+
+/** Words for math that isn't supported. Without them the rest of the line would mean something else. */
+const UNSUPPORTED = /^(?:prime|median|gcd|lcm|permutations?|combinations?|clamp|random|cot|csc|coth|csch|remainder|midpoint|deviation)$/i;
+
+/** True when skipping a word is sure to change the answer, as in "foo(3)" or "2,100 to nearest thousand". */
+function needsEveryWord(tokens: Token[]): boolean {
+	return tokens.some((t, i) => {
+		const before = tokens[i - 1], after = tokens[i + 1];
+		if (t.text === "nearest") return ["to", "the"].includes(before?.text ?? "") && (after?.type === "number" || !!SCALES[after?.text ?? ""]);
+		if (t.type !== "unknown") return false;
+		if (after?.text === "(" && after.start === t.end) return true;
+		return UNSUPPORTED.test(t.text) && (before?.type === "number" || after?.type === "number" || ["(", "of", "between"].includes(after?.text ?? ""));
+	});
+}
+
+/** Leaves out "(for iPhone 16)" after a value. "($20 lunch + $5 coffee) × 2" is still math. */
+function withoutComments(tokens: Token[]): Token[] {
+	const out: Token[] = [];
 	for (let i = 0; i < tokens.length; i++) {
-		if (tokens[i]!.type !== "number" || tokens[i + 1]?.type !== "unknown" || tokens[i - 1]?.type === "money") continue;
+		const t = tokens[i]!, last = out.filter((x) => x.type !== "unknown").pop();
+		if (t.text === "(" && last && (["number", "unit", "money", "value", "date", "clock"].includes(last.type) || [")", "%"].includes(last.text))) {
+			let depth = 0, end = i;
+			for (; end < tokens.length; end++) {
+				if (tokens[end]!.text === "(") depth++;
+				if (tokens[end]!.text === ")" && --depth === 0) break;
+			}
+			const inside = tokens.slice(i + 1, end);
+			if (inside.some((x) => x.type === "unknown") || ["for", "from", "after", "until", "since"].includes(inside[0]?.text ?? "")) { i = end; continue; }
+		}
+		out.push(t);
+	}
+	return out;
+}
+
+/** Stops an answer that leaves out a unit or place it doesn't know. Skipping "btc" would turn 1 bitcoin into $1. */
+function checkSkipped(src: string, tokens: Token[], value: Value): void {
+	for (let i = 0; i < tokens.length; i++) {
+		const t = tokens[i]!;
+		if (!["number", "clock"].includes(t.type) || tokens[i - 1]?.type === "money") continue;
 		let j = i + 1;
 		while (tokens[j]?.type === "unknown") j++;
-		const into = tokens[j], target = tokens[j + 1];
-		const converts = !!into && (into.type === "word" || into.type === "unit") && ["in", "to", "as", "into"].includes(into.text.toLowerCase());
-		if (converts && (target?.type === "unit" || target?.type === "money")) return tokens[i + 1]!.text;
+		const first = tokens[i + 1], target = tokens[j + 1];
+		if (!converts(tokens[j]) || !target) continue;
+		if (t.type === "number") {
+			if (j === i + 1) continue;
+			if (target.type === "unit" || target.type === "money") throw new CalcError(`Don't know the unit "${first!.text}"`, true);
+			if (target.type === "unknown" && isIn(tokens[j])) fail(); // 3 foo in bar
+		} else if (value.type === "date") {
+			// "9am flight to Rome" is a time with words around it. "9am XYZ to Rome" names a place.
+			const from = j > i + 1 ? matchZone(src.slice(first!.start)) : undefined, to = matchZone(src.slice(target.start));
+			const stranger = to && j > i + 1 && !from ? first! : from && !to ? target : undefined;
+			if (stranger && /^\p{Lu}/u.test(stranger.text)) throw new CalcError(`Don't know the place "${stranger.text}"`, true);
+		}
 	}
-	return undefined;
 }
 
 /** True when a skipped word was standing where a value belongs, as in "rent * 2" with no rent. */
-function missingOperand(tokens: Token[], keep: (t: Token) => boolean): boolean {
+function missingOperand(tokens: Token[], keep: boolean[]): boolean {
 	const edge = (t: Token | undefined) => !t || (t.type === "op" && t.text !== "%" && t.text !== "!");
 	const real = (t: Token | undefined) => !!t && t.type === "op";
 	for (let i = 0; i < tokens.length; i++) {
-		if (keep(tokens[i]!)) continue;
+		if (keep[i]) continue;
 		let j = i;
-		while (j < tokens.length && !keep(tokens[j]!)) j++;
+		while (j < tokens.length && !keep[j]) j++;
 		const before = tokens[i - 1], after = tokens[j];
 		if (edge(before) && edge(after) && (real(before) || real(after))) return true;
 		i = j;
@@ -217,9 +277,11 @@ class Parser {
 		if (this.take("after", "for", "over")) return this.growth(left, true);
 		if (this.is("at") && this.peek()?.type === "number") return this.growth(left, false);
 		if (this.take("rounded")) {
-			if (this.t?.type !== "word" || !this.is("to")) return this.rounded(left, 0);
+			const direction = this.take("up") ? 1 : this.take("down") ? -1 : 0;
+			if (!this.take("to")) return this.rounded(left, 0, direction);
+			return this.roundingTarget(left, direction) ?? fail();
 		}
-		if (this.phrase("is", "what", "percent|%")) { this.need("of", "on", "off"); return this.percentOf(left); }
+		if (this.phrase("is", "what", "percent|%")) return this.asPercent(left);
 		if (!this.take("in", "to", "as", "into")) {
 			// "in" lexes as inches, so "5 ft in cm" arrives here as a unit.
 			if (this.t?.type !== "unit" || this.t.text.toLowerCase() !== "in") return fail();
@@ -231,13 +293,10 @@ class Parser {
 
 	private target(left: Value, word: string, start: number): Value {
 		if (this.phrase("a|an", "percent|%") || (this.is("percent", "%") && ++this.i)) {
-			if (this.take("of")) return this.percentOf(left);
-			if (this.take("on")) return { type: "percent", n: this.ratio(left) - 100 };
-			if (this.take("off")) return { type: "percent", n: 100 - this.ratio(left) };
-			const q = this.quantity(left);
-			if (q.terms.length) return fail();
-			return { type: "percent", n: left.type === "percent" ? left.n : q.n * 100 };
+			return this.asPercent(left);
 		}
+		const rounded = this.roundingTarget(left, 0);
+		if (rounded) return rounded;
 		const formats: [string[], Format["kind"]][] = [[["hex", "hexadecimal"], "hex"], [["binary"], "bin"], [["octal"], "oct"], [["scientific"], "sci"], [["fraction"], "fraction"]];
 		const at = this.i;
 		this.take("a", "an");
@@ -245,19 +304,6 @@ class Parser {
 			if (this.take(...words)) return { ...this.quantity(left), format: { kind } as Format };
 		}
 		this.i = at;
-		if (this.phrase("nearest") || this.phrase("the", "nearest")) {
-			const step = this.quantity(this.product()), q = this.quantity(left);
-			const size = step.terms.length ? convert(step, q.terms, this.o).n : step.n;
-			if (!size) return fail();
-			return qty(roundTo(q.n / size, 0) * size, q.terms);
-		}
-		if (this.t?.type === "number" && ["dp", "decimal", "decimals", "digits", "places"].includes(this.peek()?.text ?? "")) {
-			const places = this.t.n;
-			this.i += 2;
-			this.take("places");
-			if (!Number.isInteger(places) || places > 12) return fail();
-			return this.rounded(left, places);
-		}
 		if (left.type === "date") {
 			const zone = this.zone();
 			if (zone) return { ...left, zone, hasTime: true };
@@ -284,10 +330,35 @@ class Parser {
 		return { type: "percent", n: (r.n - 1) * 100 };
 	}
 
-	private rounded(v: Value, places: number): Value {
-		if (v.type === "percent") return { type: "percent", n: roundTo(v.n, places) };
+	/** "nearest 5", "nearest hundred", "nearest 16th", "2 dp" */
+	private roundingTarget(left: Value, direction: number): Value | undefined {
+		if (this.phrase("nearest") || this.phrase("the", "nearest")) {
+			const q = this.quantity(left);
+			let step: Quantity, fraction = false;
+			if (this.t?.type === "word" && SCALES[this.t.text]) step = qty(SCALES[this.tokens[this.i++]!.text]!);
+			else {
+				step = this.quantity(this.product());
+				if (this.take("th")) { step = qty(1 / step.n); fraction = true; }
+			}
+			const size = step.terms.length ? convert(step, q.terms, this.o).n : step.n;
+			if (!size || !Number.isFinite(size)) return fail();
+			return qty(roundToStep(q.n, size, direction), q.terms, fraction ? { kind: "fraction" } : undefined);
+		}
+		if (this.t?.type === "number" && ["dp", "decimal", "decimals", "digits", "places"].includes(this.peek()?.text ?? "")) {
+			const places = this.t.n;
+			this.i += 2;
+			this.take("places");
+			if (!Number.isInteger(places) || places > 12) return fail();
+			return this.rounded(left, places, direction);
+		}
+		return undefined;
+	}
+
+	private rounded(v: Value, places: number, direction = 0): Value {
+		const round = (n: number) => (direction ? roundToStep(n, 10 ** -places, direction) : roundTo(n, places));
+		if (v.type === "percent") return { type: "percent", n: round(v.n) };
 		const q = this.quantity(v);
-		return { ...q, n: roundTo(q.n, places), format: { kind: "places", places } };
+		return qty(round(q.n), q.terms, { kind: "places", places });
 	}
 
 	private ratio(left: Value): number {
@@ -295,8 +366,14 @@ class Parser {
 		if (r.terms.length) throw new CalcError("Those can't be compared as a percentage", true);
 		return r.n * 100;
 	}
-	private percentOf(left: Value): Value {
-		return { type: "percent", n: this.ratio(left) };
+	/** After "as a %" or "is what %": how `left` compares with what follows, or just `left` as a percentage. */
+	private asPercent(left: Value): Value {
+		if (this.take("of")) return { type: "percent", n: this.ratio(left) };
+		if (this.take("on")) return { type: "percent", n: this.ratio(left) - 100 };
+		if (this.take("off")) return { type: "percent", n: 100 - this.ratio(left) };
+		const q = this.quantity(left);
+		if (q.terms.length) return fail();
+		return { type: "percent", n: left.type === "percent" ? left.n : q.n * 100 };
 	}
 
 	/** "$1,000 after 5 years at 7%", "$1,000 at 7% for 5 years compounding monthly" */
@@ -428,7 +505,7 @@ class Parser {
 		if (this.take("-")) {
 			const v = this.unary();
 			if (v.type === "date") return fail();
-			return { ...v, n: -v.n };
+			return v.type === "percent" ? { ...v, n: -v.n } : qty(-v.n, v.terms, v.format);
 		}
 		if (this.take("+")) return this.unary();
 		if (this.take("√")) return this.root(this.unary(), 2);
@@ -481,7 +558,12 @@ class Parser {
 				}
 				return fail();
 			case "word": return this.word(t.text);
-			default: return fail();
+			default: {
+				// "Tokyo time"
+				const zone = this.zone();
+				if (!zone || !this.take("time")) return fail();
+				return { ...this.now(), hasDate: false, zone };
+			}
 		}
 	}
 
@@ -500,7 +582,8 @@ class Parser {
 		if (!terms) return this.rate(qty(n));
 		let q = qty(n, terms);
 		// 5 ft 3 in, 1h30m, 2 hours and 15 minutes
-		while (this.is("and") || this.t?.type === "number") {
+		const parts = [q];
+		while (this.is("and") || (this.t?.type === "number" && !this.t.gap)) {
 			const more = this.attempt(() => {
 				if (this.is("and")) this.i++;
 				if (this.t?.type !== "number") return fail();
@@ -509,12 +592,13 @@ class Parser {
 				let next = this.unitPower();
 				if (next[0]!.unit.id === "m" && terms![0]!.unit.id === "hour") next = [{ unit: unitById("min"), pow: 1 }];
 				if (next[0]!.unit.currency || !sameDims(dimsOf(next), dimsOf(terms!)) || next[0]!.unit.factor >= q.terms[0]!.unit.factor) return fail();
+				parts.push(qty(count, next));
 				return add(q, qty(count, next), 1, this.o) as Quantity;
 			});
 			if (!more) break;
 			q = more;
 		}
-		return this.rate(q);
+		return this.rate(parts.length > 1 ? { ...q, parts } : q);
 	}
 
 	/** Decides whether "in" after a number means "convert to" rather than inches. */
@@ -561,10 +645,28 @@ class Parser {
 
 	private call(name: string): Value {
 		this.i++;
+		// sind(90) works in degrees
+		const degrees = /^a?(?:sin|cos|tan)d$/.test(name);
+		name = ALIASES[name] ?? (degrees ? name.slice(0, -1) : name);
+		if (name === "log") {
+			const at = this.i;
+			// "log 2 (10)", "log base 2 of 10"
+			const named = this.take("base");
+			if (this.t?.type === "number" && (named ? this.peek()?.text === "of" || this.peek()?.text === "(" : this.peek()?.text === "(")) {
+				const base = this.t.n;
+				this.i++;
+				this.take("of");
+				return this.logarithm(this.unary(), base);
+			}
+			this.i = at;
+			if (named) return fail();
+		}
 		if (!this.is("(")) {
 			if (!FUNCTIONS[name]) return fail();
 			this.take("of");
-			return this.apply(name, this.unary()); // sqrt 16
+			const v = this.unary();
+			if (name === "log" && this.take("base")) return this.logarithm(v, this.quantity(this.unary()).n);
+			return this.apply(name, v, degrees); // sqrt 16
 		}
 		this.i++;
 		const args = [this.expression()];
@@ -572,7 +674,8 @@ class Parser {
 		if (this.t) this.need(")");
 		if (FUNCTIONS[name]) {
 			if (name === "round" && args.length === 2) return this.rounded(args[0]!, this.quantity(args[1]!).n);
-			return args.length === 1 ? this.apply(name, args[0]!) : fail();
+			if (name === "log" && args.length === 1 && this.take("base")) return this.logarithm(args[0]!, this.quantity(this.unary()).n);
+			return args.length === 1 ? this.apply(name, args[0]!, degrees) : fail();
 		}
 		const first = this.quantity(args[0]!);
 		const same = args.map((a) => {
@@ -587,7 +690,14 @@ class Parser {
 		return fail();
 	}
 
-	private apply(name: string, v: Value): Value {
+	private logarithm(v: Value, base: number): Value {
+		const q = this.quantity(v), n = Math.log(q.n) / Math.log(base);
+		if (q.terms.length) throw new CalcError("log needs a plain number", true);
+		if (!Number.isFinite(n)) throw new CalcError("log isn't defined for that number", true);
+		return qty(Number(n.toPrecision(14)));
+	}
+
+	private apply(name: string, v: Value, degrees = false): Value {
 		const fn = FUNCTIONS[name]!;
 		if (v.type === "percent" && KEEPS_UNIT.has(name)) return { type: "percent", n: fn(v.n) };
 		let q = this.quantity(v);
@@ -596,9 +706,12 @@ class Parser {
 		if (KEEPS_UNIT.has(name)) return qty(fn(q.n), q.terms);
 		if (q.terms.length === 1 && q.terms[0]!.unit.dims.A) q = convert(q, [{ unit: unitById("rad"), pow: 1 }], this.o);
 		else if (q.terms.length) throw new CalcError(`${name} needs a plain number`, true);
+		else if (degrees && !INVERSE.has(name)) q = qty((q.n * Math.PI) / 180);
 		const out = Number(fn(q.n).toFixed(15));
 		if (Number.isNaN(out)) throw new CalcError(`${name} isn't defined for that number`, true);
-		return qty(out);
+		if (!INVERSE.has(name)) return qty(out);
+		const angle = qty(out, [{ unit: unitById("rad"), pow: 1 }]);
+		return degrees ? convert(angle, [{ unit: unitById("°"), pow: 1 }], this.o) : angle;
 	}
 
 	// ------------------------------------------------ dates
