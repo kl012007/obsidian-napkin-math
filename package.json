@@ -1,6 +1,6 @@
 {
   "name": "napkin-math",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "A notepad calculator for Obsidian: write math in plain language, see answers beside each line.",
   "private": true,
   "type": "module",
