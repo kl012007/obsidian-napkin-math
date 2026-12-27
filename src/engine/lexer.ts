@@ -1,4 +1,4 @@
-import { PHRASE_UNITS, SYMBOLS, Term, currency, lookupUnit } from "./units";
+import { CustomUnits, PHRASE_UNITS, SYMBOLS, Term, currency, lookupUnit } from "./units";
 import { CalcError, DateValue, Options, Value } from "./value";
 
 export type Token = {
@@ -37,9 +37,15 @@ const PHRASE_WORDS = new Set("up down base ago before".split(" "));
 /** Words that are filler when they turn up in prose: "Dinner at Luigi's $40". */
 export const SOFT = new Set("at for on over a an and from is after the by with to through each every time next last above square places nearest what whats round count total up down base before".split(" "));
 
-export const isReserved = (name: string, dollar: string): boolean => {
+/** Words a unit can't be called, because a line would read them as something else. */
+export const isGrammar = (name: string): boolean => {
 	const lc = name.toLowerCase();
-	return WORDS.has(lc) || lc === "grand total" || MONTHS.test(lc) || WEEKDAY.test(lc) || !!lookupUnit(name, dollar);
+	return WORDS.has(lc) || PHRASE_WORDS.has(lc) || lc === "x" || MONTHS.test(lc) || WEEKDAY.test(lc);
+};
+
+export const isReserved = (name: string, dollar: string, custom?: CustomUnits): boolean => {
+	const lc = name.toLowerCase();
+	return WORDS.has(lc) || lc === "grand total" || MONTHS.test(lc) || WEEKDAY.test(lc) || !!lookupUnit(name, dollar, custom);
 };
 
 const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -115,6 +121,7 @@ export interface Name { name: string; value: Value }
 export function tokenize(src: string, names: Name[], o: Options): Token[] {
 	const tokens: Token[] = [];
 	const lowered = src.toLowerCase();
+	const phrases = [...(o.units?.keys() ?? [])].filter((name) => name.includes(" ")).sort((a, b) => b.length - a.length);
 	let i = 0;
 	const push = (length: number, rest: object): void => {
 		tokens.push({ start: i, end: i + length, text: src.slice(i, i + length), ...rest } as Token);
@@ -129,7 +136,7 @@ export function tokenize(src: string, names: Name[], o: Options): Token[] {
 		if (/[\p{L}_]/u.test(ch) && (boundary || attached)) {
 			// "5 days" means days even when a line is labelled "Days".
 			const word = /^[\p{L}_]+/u.exec(rest)![0];
-			const unitFirst = prev?.type === "number" && !!lookupUnit(word, o.dollar);
+			const unitFirst = prev?.type === "number" && !!lookupUnit(word, o.dollar, o.units);
 			if (!unitFirst) {
 				for (const { name, value } of names) {
 					if (lowered.startsWith(name, i) && !/[\p{L}\p{Nd}_]/u.test(src[i + name.length] ?? "")) {
@@ -180,14 +187,15 @@ export function tokenize(src: string, names: Name[], o: Options): Token[] {
 			continue;
 		}
 		if (/[\p{L}_°µ]/u.test(ch)) {
-			const phrase = PHRASE.exec(rest)?.[0];
-			if (phrase) { push(phrase.length, { type: "unit", terms: lookupUnit(phrase, o.dollar)! }); continue; }
+			const own = phrases.find((name) => lowered.startsWith(name, i) && !/[\p{L}\p{Nd}_]/u.test(src[i + name.length] ?? ""));
+			const phrase = own ?? PHRASE.exec(rest)?.[0];
+			if (phrase) { push(phrase.length, { type: "unit", terms: lookupUnit(phrase, o.dollar, o.units)! }); continue; }
 			// Letters only after a number, so "1h30m" splits; otherwise names may hold digits.
 			let word = (attached ? /^[°µ]?[\p{L}_]*/u : /^[°µ]?[\p{L}_][\p{L}\p{Nd}_'’]*|^°/u).exec(rest)![0];
 			const squared = /^(\p{L}+)[23]$/u.exec(word); // m2, cm3: leave the digit for the parser
 			if (squared && lookupUnit(squared[1]!, o.dollar)?.[0]!.unit.dims.L) word = squared[1]!;
 			const clean = word.replace(/['’]s?$/, "");
-			const terms = lookupUnit(clean, o.dollar);
+			const terms = lookupUnit(clean, o.dollar, o.units);
 			const lc = word === "π" ? "pi" : word.toLowerCase().replace(/['’]/g, "");
 			const isWord = WORDS.has(lc) || PHRASE_WORDS.has(lc) || WEEKDAY.test(lc);
 			const called = /^\s*\(/.test(src.slice(i + word.length)) && prev?.type !== "number"; // min(3, 4)

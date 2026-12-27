@@ -11,11 +11,13 @@ export interface Settings {
 	liveRates: boolean;
 	keyRow: "mobile" | "always" | "never";
 	folder: string;
+	/** Path of the note whose names and units work in every sheet. */
+	definitions: string;
 	rateCache: RateCache;
 }
 
 export const DEFAULTS: Settings = {
-	decimals: 2, commaDecimal: false, dateOrder: "auto", dollar: "USD", homeCurrency: "USD", liveRates: true, keyRow: "mobile", folder: "",
+	decimals: 2, commaDecimal: false, dateOrder: "auto", dollar: "USD", homeCurrency: "USD", liveRates: true, keyRow: "mobile", folder: "", definitions: "",
 	rateCache: { rates: {}, fetchedAt: 0 },
 };
 
@@ -44,6 +46,10 @@ export class NapkinSettingTab extends PluginSettingTab {
 				.onChange(async (v) => { s.dateOrder = v as Settings["dateOrder"]; await save(); }));
 		new Setting(containerEl).setName("New sheet folder").setDesc("Where new calculation sheets are saved. Leave empty for the top of your vault.")
 			.addText((c) => c.setPlaceholder("Calculations").setValue(s.folder).onChange(async (v) => { s.folder = v.trim(); await save(); }));
+
+		new Setting(containerEl).setName("Definitions note").setDesc("Names and units set in this note work in every sheet, such as vat = 20% or 1 crate = 24 kg.")
+			.addText((c) => c.setPlaceholder("Definitions.md").setValue(s.definitions).onChange(async (v) => { s.definitions = v.trim(); await save(); await plugin.loadDefinitions(); }))
+			.addButton((c) => c.setButtonText(s.definitions ? "Open" : "Create").onClick(() => void plugin.openDefinitions()));
 
 		new Setting(containerEl).setName("Calculator keys").setHeading();
 		new Setting(containerEl).setName("Show the key row").setDesc("A row of symbols such as + × % under the editor while you're in a sheet.")

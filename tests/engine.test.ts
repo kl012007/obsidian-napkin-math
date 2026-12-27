@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SheetOptions, evaluateSheet } from "../src/engine/sheet";
+import { SheetOptions, evaluateSheet, readDefinitions } from "../src/engine/sheet";
 
 process.env.TZ = "Europe/Istanbul";
 
@@ -117,6 +117,27 @@ test("tags", () => {
 	assert.deepEqual(run("$5 #a\ntotal of #b"), ["$5.00", "No amounts above are tagged #b"]);
 	assert.deepEqual(run("#food\nRent #home: $5\nrent * 2\n5 #1\n# 5 + 5\nx = 4 #n\nx"), ["", "$5.00", "$10.00", "", "", "4", "4"]);
 	assert.deepEqual(run("- Milk $3 #food\n- [ ] Tea $2 #food\n**Food:** total of #food", { markdown: true }), ["$3.00", "$2.00", "$5.00"]);
+});
+
+test("units people define", () => {
+	assert.deepEqual(run("1 watermelon = 20 lb\n40 lb in watermelons\n3 watermelons in kg\n1 watermelon + 5 lb"), ["20 lb", "2 watermelons", "27.22 kg", "1.25 watermelons"]);
+	assert.deepEqual(run("operation = new unit\n3 operations/second * 5 minutes\n$20/operation * 4 operations\n5 operations in km"), ["1 operation", "900 operations", "$80.00", "Can't convert operations to km"]);
+	assert.deepEqual(run("1 cup = 250 ml\n2 cups in ml\n1 coffee cup = 0.5 cups\n3 coffee cups in ml"), ["250 mL", "500 mL", "0.5 cups", "375 mL"]);
+	assert.deepEqual(run("1 lunch = ₺200\n3 lunches in ₺\n$10 in lunches\n$10 + 1 lunch"), ["₺200.00", "₺600.00", "2 lunches", "$15.00"]);
+	assert.deepEqual(run("1 meal = 15 CHF\n2 meals in CHF\n2 meals in $"), ["15.00 CHF", "30.00 CHF", "No exchange rate for CHF"]);
+	assert.deepEqual(run("1 sprint = 2 weeks\ntoday + 2 sprints\ndays until Dec 25"), ["2 weeks", "Wed, Apr 1, 2026", "296 days"]);
+	assert.deepEqual(run("1 inch = 2.54 cm\n2 inches\n1 usd = 40 tl\n1 total = 5 km\n1 thing = 5\n1 warm = 20 C\nkm = new unit"),
+		["2.54 cm", "2 in", '"usd" is a currency, so its value comes from exchange rates', 'A unit can\'t be called "total"', 'A unit needs a size, such as "20 lb"', "A temperature can't be the size of a unit", '"km" already means something']);
+	assert.deepEqual(run("$5\n1 crate = 24 kg\n+ $1\ntotal"), ["$5.00", "24 kg", "$6.00", "$11.00"]);
+	assert.deepEqual(run("40 lb in watermelons"), [""], "a unit stays in its own sheet");
+});
+
+test("definitions note", () => {
+	const shared = readDefinitions(["vat = 20%", "Hourly Rate = $50", "Rent: $900", "1 crate = 24 kg", "big crate = 2 crates"], { ...base, markdown: true });
+	assert.deepEqual(shared.list, [{ name: "vat", answer: "20%" }, { name: "Hourly Rate", answer: "$50.00" }, { name: "big crate", answer: "2 crates" }]);
+	assert.deepEqual(run("$100 + vat\nhourly rate * 3\n48 kg in crates\nbig crate in kg\nrent * 2\nvat = 10%\n$100 + vat\nhourly rate += $5\ntotal", { shared }),
+		["$120.00", "$150.00", "2 crates", "48 kg", "", "10%", "$110.00", "$55.00", "$435.00"]);
+	assert.deepEqual(run("$100 + vat", { shared }), ["$120.00"], "one sheet can't change another");
 });
 
 test("markdown notes", () => {

@@ -21,6 +21,19 @@ export function readProperties(lines: string[]): { end: number; calc: boolean } 
 	return { end: close + 1, calc: lines.slice(1, close).some((l) => /^calc:\s*(["']?)(true|yes|on)\1\s*$/i.test(l)) };
 }
 
+/** Lines of a definitions note that can define something: its text and calc blocks, but no other code. */
+export function definitionLines(lines: string[]): string[] {
+	const out: string[] = [];
+	let mark = "", keep = true;
+	for (const line of lines.slice(readProperties(lines).end)) {
+		const fence = FENCE.exec(line);
+		if (!mark && fence) { mark = fence[1]!; keep = LANGUAGES.includes(fence[2]!.toLowerCase()); }
+		else if (mark && fence?.[1]!.startsWith(mark) && !fence[2]) { mark = ""; keep = true; }
+		else if (keep) out.push(line);
+	}
+	return out;
+}
+
 /** Finds every calc block in a note, plus the note itself when its `calc` property is on. */
 export function findSheets(lines: string[], options: (markdown: boolean) => SheetOptions): Sheet[] {
 	const { end, calc } = readProperties(lines);

@@ -12,6 +12,8 @@ export interface Unit {
 	one: string;
 	many: string;
 	currency?: boolean;
+	/** For units people define: what one of them is. */
+	of?: { n: number; terms: Term[] };
 }
 
 export interface Term {
@@ -207,8 +209,26 @@ export function currencySymbol(code: string, dollar: string): string | undefined
 	return hit?.[0];
 }
 
-/** Look a word up as a unit or currency. */
-export function lookupUnit(word: string, dollar: string): Term[] | undefined {
+/** Units people define, by lowercase name. */
+export type CustomUnits = Map<string, Term[]>;
+
+/** Adds "watermelon" and "watermelons". Without a size, it measures something of its own. */
+export function defineUnit(into: CustomUnits, name: string, size?: { n: number; terms: Term[] }): Unit {
+	name = name.replace(/\s+/g, " ");
+	const many = /(?:s|x|z|ch|sh)$/i.test(name) ? (/[^s]s$/i.test(name) ? name : `${name}es`) : /[^aeiou]y$/i.test(name) ? `${name.slice(0, -1)}ies` : `${name}s`;
+	const id = `custom ${name.toLowerCase()}`;
+	const dims: Dims = {};
+	for (const { unit, pow } of size?.terms ?? []) for (const key of Object.keys(unit.dims)) dims[key] = (dims[key] ?? 0) + unit.dims[key]! * pow;
+	const factor = (size?.terms ?? []).reduce((f, { unit, pow }) => f * unit.factor ** pow, size?.n ?? 1);
+	const unit: Unit = { id, dims: size ? dims : { [id]: 1 }, factor, one: name, many, of: size };
+	for (const key of [name, many]) into.set(key.toLowerCase(), [{ unit, pow: 1 }]);
+	return unit;
+}
+
+/** Look a word up as a unit or currency. Units people define come first, so "1 cup = 250 ml" replaces the US cup. */
+export function lookupUnit(word: string, dollar: string, custom?: CustomUnits): Term[] | undefined {
+	const own = custom?.get(word.toLowerCase());
+	if (own) return own;
 	word = word.replace("μ", "µ"); // the Greek letter and the micro sign look the same
 	const hit = exact.get(word);
 	if (hit) return hit;

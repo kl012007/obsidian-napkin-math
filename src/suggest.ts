@@ -14,7 +14,7 @@ export class NameSuggest extends EditorSuggest<Item> {
 		if (!sheet) return null;
 		const before = editor.getLine(cursor.line).slice(0, cursor.ch);
 		if (/\/\//.test(before)) return null;
-		const names = new Map<string, Item>();
+		const names = new Map<string, Item>(this.plugin.shared().list.map((item) => [item.name.toLowerCase(), item]));
 		for (const r of sheet.results.slice(0, cursor.line - sheet.from)) {
 			if (r.name && r.text) names.set(r.name.toLowerCase(), { name: r.name, answer: r.text });
 		}

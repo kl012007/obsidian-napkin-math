@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseRates } from "../src/engine/rates";
 import { SheetOptions } from "../src/engine/sheet";
-import { findSheets, readProperties } from "../src/sheets";
+import { definitionLines, findSheets, readProperties } from "../src/sheets";
 
 const options = (markdown: boolean): SheetOptions => ({ markdown, decimals: 2, commaDecimal: false, dollar: "USD", dayFirst: false, rates: {}, now: () => new Date(2026, 2, 4) });
 const find = (text: string) => findSheets(text.split("\n"), options).map((s) => [s.from, s.to, s.results.map((r) => r.text ?? "")]);
@@ -22,6 +22,10 @@ test("calc blocks", () => {
 
 test("whole notes leave code blocks out of the sheet", () => {
 	assert.deepEqual(find("---\ncalc: yes\n---\n5\n```js\n7\n```\n```calc\n9\n```\ntotal"), [[8, 9, ["9"]], [3, 11, ["5", "", "", "", "", "", "", "5"]]]);
+});
+
+test("definitions come from a note's text and calc blocks", () => {
+	assert.deepEqual(definitionLines("---\ncalc: true\n---\na = 1\n```calc\nb = 2\n```\n~~~js\nc = 3\n```\n~~~\nd = 4".split("\n")), ["a = 1", "b = 2", "d = 4"]);
 });
 
 test("exchange rate responses are checked", () => {

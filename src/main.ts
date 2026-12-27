@@ -1,13 +1,23 @@
 import type { EditorView } from "@codemirror/view";
-import { Editor, Events, MarkdownView, Notice, Platform, Plugin, TFile, moment, normalizePath } from "obsidian";
+import { Editor, Events, MarkdownView, Notice, Platform, Plugin, TAbstractFile, TFile, moment, normalizePath } from "obsidian";
 import { copyText } from "./answer";
 import { EditorParts, createEditorExtension, refresh } from "./editor";
-import { LineResult, SheetOptions, evaluateSheet } from "./engine/sheet";
+import { LineResult, Shared, SheetOptions, evaluateSheet, readDefinitions } from "./engine/sheet";
 import { RateService } from "./rates";
 import { CalcBlock, DrawnSheet, SheetSection } from "./reading";
 import { DEFAULTS, NapkinSettingTab, Settings, currencyKey } from "./settings";
-import { LANGUAGES, Sheet, findSheets } from "./sheets";
+import { LANGUAGES, Sheet, definitionLines, findSheets } from "./sheets";
 import { NameSuggest } from "./suggest";
+
+const NEW_DEFINITIONS = `---
+calc: true
+---
+// Names and units here work in all your sheets. For example:
+// vat = 20%
+// 1 crate = 24 kg
+// task = new unit
+
+`;
 
 const cmOf = (editor: Editor): EditorView | undefined => (editor as unknown as { cm?: EditorView }).cm;
 
@@ -16,6 +26,8 @@ export default class NapkinMathPlugin extends Plugin {
 	readonly events = new Events();
 	private editorParts!: EditorParts;
 	private rates!: RateService;
+	/** Text of the definitions note, and what it defines once a sheet has needed it. */
+	private definitions: { text: string; shared?: Shared } = { text: "" };
 	private lastFound: { key: string; sheets: Sheet[] } | undefined;
 
 	override async onload(): Promise<void> {
@@ -60,7 +72,60 @@ export default class NapkinMathPlugin extends Plugin {
 			const today = new Date().toDateString();
 			if (today !== day) { day = today; this.refreshAll(); }
 		}, 60000));
-		this.app.workspace.onLayoutReady(() => this.refreshAll());
+		const reload = (file: TAbstractFile) => { if (file.path === this.definitionsPath()) void this.loadDefinitions(); };
+		this.registerEvent(this.app.vault.on("modify", reload));
+		this.registerEvent(this.app.vault.on("delete", reload));
+		this.registerEvent(this.app.vault.on("rename", (file, before) => {
+			if (before !== this.definitionsPath()) { reload(file); return; }
+			this.settings.definitions = file.path;
+			void this.saveSettings();
+		}));
+		this.app.workspace.onLayoutReady(() => {
+			// Obsidian reports every note as new while it starts, so listen from here on.
+			this.registerEvent(this.app.vault.on("create", reload));
+			this.refreshAll();
+			void this.loadDefinitions();
+		});
+	}
+
+	// ------------------------------------------------ definitions note
+
+	private definitionsPath(): string {
+		const path = this.settings.definitions;
+		return path && normalizePath(path.endsWith(".md") ? path : `${path}.md`);
+	}
+
+	async loadDefinitions(): Promise<void> {
+		const path = this.definitionsPath(), file = path ? this.app.vault.getAbstractFileByPath(path) : null;
+		const text = file instanceof TFile ? await this.app.vault.cachedRead(file) : "";
+		if (text === this.definitions.text) return;
+		this.definitions = { text };
+		this.refreshAll();
+	}
+
+	shared(): Shared {
+		return (this.definitions.shared ??= readDefinitions(definitionLines(this.definitions.text.split("\n")), this.baseOptions(true)));
+	}
+
+	async openDefinitions(): Promise<void> {
+		try {
+			if (!this.settings.definitions) {
+				const folder = this.settings.folder ? normalizePath(this.settings.folder) : "";
+				this.settings.definitions = `${folder ? `${folder}/` : ""}Definitions.md`;
+				await this.saveSettings();
+			}
+			const path = this.definitionsPath(), folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+			let file = this.app.vault.getAbstractFileByPath(path);
+			if (!file) {
+				if (folder && !this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
+				file = await this.app.vault.create(path, NEW_DEFINITIONS);
+			}
+			if (file instanceof TFile) await this.app.workspace.getLeaf(false).openFile(file);
+			await this.loadDefinitions();
+		} catch (e) {
+			console.error(e);
+			new Notice("Couldn't open the definitions note. Check its path in settings.");
+		}
 	}
 
 	private addCommands(): void {
@@ -95,12 +160,17 @@ export default class NapkinMathPlugin extends Plugin {
 				void copyText(rows.join("\n").trim(), "Copied sheet with answers");
 			},
 		});
+		this.addCommand({ id: "open-definitions", name: "Open definitions note", icon: "book-a", callback: () => void this.openDefinitions() });
 		this.addCommand({ id: "update-rates", name: "Update exchange rates", icon: "refresh-cw", callback: () => void this.updateRates() });
 	}
 
 	// ------------------------------------------------ evaluation
 
 	private options(markdown: boolean): SheetOptions {
+		return { ...this.baseOptions(markdown), shared: this.shared() };
+	}
+
+	private baseOptions(markdown: boolean): SheetOptions {
 		const s = this.settings;
 		return {
 			markdown, decimals: s.decimals, commaDecimal: s.commaDecimal, dollar: s.dollar, dayFirst: s.dateOrder === "auto" ? deviceIsDayFirst() : s.dateOrder === "dmy",
@@ -125,6 +195,7 @@ export default class NapkinMathPlugin extends Plugin {
 
 	refreshAll(): void {
 		this.lastFound = undefined;
+		this.definitions.shared = undefined; // rates, settings or the day may have changed
 		this.app.workspace.iterateAllLeaves((leaf) => {
 			if (leaf.view instanceof MarkdownView) cmOf(leaf.view.editor)?.dispatch({ effects: refresh.of(null) });
 		});

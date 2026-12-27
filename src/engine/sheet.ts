@@ -1,6 +1,7 @@
-import { Name, TAG, isReserved } from "./lexer";
+import { Name, TAG, isGrammar, isReserved } from "./lexer";
 import { Aggregate, evaluate } from "./parser";
-import { CalcError, Options, Quantity, Value, add, dimsOf, divide, format, qty, sameDims } from "./value";
+import { CustomUnits, defineUnit, lookupUnit } from "./units";
+import { CalcError, Options, Quantity, Value, add, convert, dimsOf, divide, format, qty, sameDims } from "./value";
 
 export interface LineResult {
 	/** The answer or error text. Undefined when the line isn't math. */
@@ -17,9 +18,19 @@ interface Row { kind: "blank" | "break" | "text" | "item" | "sum"; value?: Value
 export interface SheetOptions extends Options {
 	/** True for whole notes, where "- " starts a list item rather than a subtraction. */
 	markdown: boolean;
+	/** Names and units from the definitions note. A sheet can give them a new value for itself. */
+	shared?: Shared;
+}
+
+export interface Shared {
+	names: Map<string, Value>;
+	units: CustomUnits;
+	/** The names as they were typed, with their answers. */
+	list: { name: string; answer: string }[];
 }
 
 const ASSIGN = /^([\p{L}_][\p{L}\p{N}_ '’&.-]*?)\s*([-+*/])?=(?!=)\s*(.+)$/u;
+const UNIT = /^1 +(\p{L}[\p{L}\p{N} ]*?)\s*=(?!=)\s*(.+)$/u;
 const LABEL = /^([^:=]*\p{L}[^:=]*):(?=\s|[^\s\d/])\s*(.*)$/u;
 
 function clean(line: string, markdown: boolean): string {
@@ -50,23 +61,74 @@ function splitTags(line: string): { text: string; tags: string[] } {
 
 /** Works out every line of a sheet from top to bottom. */
 export function evaluateSheet(lines: string[], o: SheetOptions): LineResult[] {
-	const names = new Map<string, Value>();
+	return workOut(lines, o).results;
+}
+
+/** Reads the names set with "=" and the units in a definitions note. */
+export function readDefinitions(lines: string[], o: SheetOptions): Shared {
+	const { shared, results } = workOut(lines, { ...o, shared: undefined });
+	const answers = new Map<string, { name: string; answer: string }>();
+	for (const { name, text } of results) if (name && shared.names.has(keyOf(name))) answers.set(keyOf(name), { name, answer: text ?? "" });
+	return { ...shared, list: [...answers.values()] };
+}
+
+const keyOf = (name: string): string => name.toLowerCase().replace(/\s+/g, " ");
+
+/** "1 watermelon = 20 lb" */
+function addUnit(units: CustomUnits, name: string, size: Value, o: Options): void {
+	const known = lookupUnit(name, o.dollar);
+	if (known?.[0]!.unit.currency) throw new CalcError(`"${name}" is a currency, so its value comes from exchange rates`, true);
+	if (isGrammar(name)) throw new CalcError(`A unit can't be called "${name}"`, true);
+	if (size.type !== "quantity" || !size.terms.length || !(size.n > 0)) throw new CalcError('A unit needs a size, such as "20 lb"', true);
+	if (size.terms.some((t) => t.unit.offset)) throw new CalcError("A temperature can't be the size of a unit", true);
+	// "1 inch = 2.54 cm" says nothing new.
+	if (known && sameDims(dimsOf(known), dimsOf(size.terms)) && Math.abs(convert(qty(1, known), size.terms, o).n / size.n - 1) < 1e-9) return;
+	defineUnit(units, name, { n: size.n, terms: size.terms });
+}
+
+function workOut(lines: string[], sheet: SheetOptions): { results: LineResult[]; shared: Omit<Shared, "list"> } {
+	const units: CustomUnits = new Map(sheet.shared?.units);
+	const o: SheetOptions = { ...sheet, units };
+	const names = new Map<string, Value>(sheet.shared?.names), set = new Map<string, Value>();
 	let sorted: Name[] = [];
 	const rows: Row[] = [];
 	let previous: Value | undefined;
 
 	const define = (name: string, value: Value): void => {
-		names.set(name.toLowerCase().replace(/\s+/g, " "), value);
+		names.set(keyOf(name), value);
+		sort();
+	};
+	const sort = (): void => {
 		sorted = [...names].map(([n, v]) => ({ name: n, value: v })).sort((a, b) => b.name.length - a.name.length);
 	};
+	sort();
 	const aggregate = (kind: Aggregate, tags?: string[]): Value => (tags ? summarizeTagged(rows, kind, tags, o) : summarize(rows, kind, o));
 
-	return lines.map((raw): LineResult => {
+	const results = lines.map((raw): LineResult => {
 		const heading = /^\s*#{1,6}\s/.test(raw) || /^\s*(-{3,}|={3,}|\*{3,})\s*$/.test(raw);
 		if (heading) { rows.push({ kind: "break" }); return {}; }
 		if (!raw.trim()) { rows.push({ kind: "blank" }); return {}; }
 		const { text: src, tags } = splitTags(clean(raw, o.markdown));
 		if (!src || src.startsWith("#")) { rows.push({ kind: "text" }); return {}; }
+
+		const unit = UNIT.exec(src) ?? /^(\p{L}[\p{L}\p{N} ]*?)\s*=\s*new unit$/iu.exec(src);
+		if (unit) {
+			rows.push({ kind: "text" });
+			try {
+				const unitName = unit[1]!;
+				if (!unit[2]) {
+					if (isGrammar(unitName) || lookupUnit(unitName, o.dollar)) throw new CalcError(`"${unitName}" already means something`, true);
+					const value = qty(1, [{ unit: defineUnit(units, unitName), pow: 1 }]);
+					return { text: format(value, o), value };
+				}
+				const { value } = evaluate(unit[2], { options: o, names: sorted, previous, aggregate });
+				addUnit(units, unitName, value, o);
+				return { text: format(value, o), value };
+			} catch (e) {
+				if (!(e instanceof CalcError)) throw e;
+				return e.shown ? { text: e.message, error: true } : {};
+			}
+		}
 
 		let name: string | undefined, body = src, assigned = false, op: string | undefined;
 		const assign = ASSIGN.exec(src), label = assign ? null : LABEL.exec(src);
@@ -82,12 +144,13 @@ export function evaluateSheet(lines: string[], o: SheetOptions): LineResult[] {
 		if (assigned && op) body = `prev ${op} (${body})`;
 		try {
 			if (!body) throw new CalcError("Empty");
-			const start = op ? names.get(name!.toLowerCase()) : previous;
+			const start = op ? names.get(keyOf(name!)) : previous;
 			const result = evaluate(body, { options: o, names: sorted, previous: start, aggregate });
 			const text = format(result.value, o);
 			const isTotal = result.aggregate === "sum" || result.aggregate === "grand";
-			const usable = !!name && (assigned || !isReserved(name, o.dollar));
+			const usable = !!name && (assigned || !isReserved(name, o.dollar, units));
 			if (usable) define(name!, result.value);
+			if (usable && assigned) set.set(keyOf(name!), result.value);
 			rows.push(result.aggregate ? (isTotal && !result.tagged ? { kind: "sum", value: result.value } : { kind: "text" }) : { kind: "item", value: result.value, tags });
 			previous = result.value;
 			return { text, value: result.value, name: usable ? name : undefined, isTotal };
@@ -97,6 +160,7 @@ export function evaluateSheet(lines: string[], o: SheetOptions): LineResult[] {
 			return e.shown ? { text: e.message, error: true } : {};
 		}
 	});
+	return { results, shared: { names: set, units } };
 }
 
 /** Adds up the lines above, back to the last heading, total or blank line. */

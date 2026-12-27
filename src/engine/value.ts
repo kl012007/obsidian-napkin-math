@@ -1,4 +1,4 @@
-import { RATIO_NAMES, Term, Unit, ZERO_DECIMAL, currencySymbol, unitById, Dims } from "./units";
+import { CustomUnits, RATIO_NAMES, Term, Unit, ZERO_DECIMAL, currencySymbol, unitById, Dims } from "./units";
 
 /**
  * `shown` errors are worth telling the user about. The rest mean "this line isn't math".
@@ -25,6 +25,7 @@ export interface Options {
 	/** Called when a line needs an exchange rate, so rates are only fetched if used. */
 	onRateUsed?: () => void;
 	now: () => Date;
+	units?: CustomUnits;
 }
 
 export type Format = { kind: "hex" | "bin" | "oct" | "sci" | "fraction" } | { kind: "places"; places: number } | { kind: "split"; units: Unit[] };
@@ -90,9 +91,14 @@ const plus = (a: number, b: number): number => tidy(a + b, Math.max(Math.abs(a),
 /** Multiplier from `from` to `to`. Identical currencies cancel without needing a rate. */
 function factorBetween(from: Term[], to: Term[], o: Options): number {
 	const net = new Map<Unit, number>();
-	for (const t of from) net.set(t.unit, (net.get(t.unit) ?? 0) + t.pow);
-	for (const t of to) net.set(t.unit, (net.get(t.unit) ?? 0) - t.pow);
 	let f = 1;
+	const count = (unit: Unit, pow: number): void => {
+		if (!unit.of) { net.set(unit, (net.get(unit) ?? 0) + pow); return; }
+		f *= unit.of.n ** pow;
+		for (const t of unit.of.terms) count(t.unit, t.pow * pow);
+	};
+	for (const t of from) count(t.unit, t.pow);
+	for (const t of to) count(t.unit, -t.pow);
 	for (const [unit, pow] of net) if (pow) f *= unitFactor(unit, o) ** pow;
 	return f;
 }
