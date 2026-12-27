@@ -29,7 +29,7 @@ total
 ```
 ````
 
-Tap an answer to copy it.
+Tap an answer to copy it. **Copy sheet with answers** copies all lines of a sheet or block with their answers.
 
 ## What you can write
 
@@ -68,9 +68,19 @@ Words it doesn't know are skipped, so `$20 for lunch + $5 for coffee` works. Fun
 - If a line is too long, its answer drops underneath.
 - You can add the plugin's commands to Obsidian's own toolbar in Settings → Toolbar.
 
+## Settings
+
+- **Decimal places:** the most decimals to show, 2 at first. Money always shows cents.
+- **Number style:** 1,234.56 or 1.234,56, for what you type and for answers.
+- **Date style:** whether 3/4/2026 is in April or in March. It follows your device at first.
+- **New sheet folder:** where **New calculation sheet** saves notes.
+- **Show the key row:** on phones and tablets, always or never. **Currency key** chooses the currency symbol on it.
+- **$ means:** US, Canadian, Australian or another dollar, or the Mexican peso.
+- **Download exchange rates:** see below.
+
 ## Privacy and network use
 
-Everything is worked out on your device. The plugin connects to the internet only for exchange rates. When a line converts between currencies, it downloads rates from `open.er-api.com` at most twice a day and keeps them for offline use. Nothing from your notes is sent. You can turn this off in settings.
+Everything is worked out on your device. The plugin connects to the internet only for exchange rates. When a line converts between currencies, it downloads rates from `open.er-api.com` at most twice a day and keeps them for offline use. Nothing from your notes is sent. **Update exchange rates** gets them right away. You can turn off the downloads in the settings.
 
 [Rates by Exchange Rate API](https://www.exchangerate-api.com)
 
