@@ -32,10 +32,10 @@ const WORDS = new Set((
 ).split(" "));
 
 /** Words that only mean something inside a phrase, such as "rounded up". A line may still be labelled "Up". */
-const PHRASE_WORDS = new Set("up down base".split(" "));
+const PHRASE_WORDS = new Set("up down base ago before".split(" "));
 
 /** Words that are filler when they turn up in prose: "Dinner at Luigi's $40". */
-export const SOFT = new Set("at for on over a an and from is after the by with to through each every time next last above square places nearest what whats round count total up down base".split(" "));
+export const SOFT = new Set("at for on over a an and from is after the by with to through each every time next last above square places nearest what whats round count total up down base before".split(" "));
 
 export const isReserved = (name: string, dollar: string): boolean => {
 	const lc = name.toLowerCase();
@@ -188,7 +188,7 @@ export function tokenize(src: string, names: Name[], o: Options): Token[] {
 			if (squared && lookupUnit(squared[1]!, o.dollar)?.[0]!.unit.dims.L) word = squared[1]!;
 			const clean = word.replace(/['’]s?$/, "");
 			const terms = lookupUnit(clean, o.dollar);
-			const lc = word.toLowerCase().replace(/['’]/g, "");
+			const lc = word === "π" ? "pi" : word.toLowerCase().replace(/['’]/g, "");
 			const isWord = WORDS.has(lc) || PHRASE_WORDS.has(lc) || WEEKDAY.test(lc);
 			const called = /^\s*\(/.test(src.slice(i + word.length)) && prev?.type !== "number"; // min(3, 4)
 			if (attached && /^(?:st|nd|rd|th)s?$/.test(lc) && tokens[tokens.length - 2]?.text === "nearest") {

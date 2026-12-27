@@ -288,14 +288,17 @@ class Parser {
 
 	private suffix(left: Value): Value {
 		const start = this.i;
+		const moved = this.attempt(() => this.fromDate(left));
+		if (moved) return moved;
 		if (this.take("after", "for", "over")) return this.growth(left, true);
-		if (this.is("at") && this.peek()?.type === "number") return this.growth(left, false);
+		if (this.is("at")) return this.attempt(() => this.growth(left, false)) ?? this.atRate(left);
 		if (this.take("rounded")) {
 			const direction = this.take("up") ? 1 : this.take("down") ? -1 : 0;
 			if (!this.take("to")) return this.rounded(left, 0, direction);
 			return this.roundingTarget(left, direction) ?? fail();
 		}
 		if (this.phrase("is", "what", "percent|%")) return this.asPercent(left);
+		if (this.take("is")) return this.whole(left);
 		if (!this.take("in", "to", "as", "into")) {
 			// "in" lexes as inches, so "5 ft in cm" arrives here as a unit.
 			if (this.t?.type !== "unit" || this.t.text.toLowerCase() !== "in") return fail();
@@ -303,6 +306,45 @@ class Parser {
 		}
 		const asWord = this.tokens[this.i - 1]!.text;
 		return this.target(left, asWord, start);
+	}
+
+	/** "3 days ago", "4 days from now", "3 weeks after March 14", "10 workdays before Dec 25" */
+	private fromDate(left: Value): Value {
+		if (left.type !== "quantity" || left.terms.length !== 1) return fail();
+		const { unit, pow } = left.terms[0]!;
+		if (pow !== 1 || !(unit.dims.T || unit.dims.W)) return fail();
+		// Days and longer count from today. "2 hours ago" needs the time.
+		const now = () => (unit.dims.W || (left.parts ?? [left]).every((p) => p.terms[0]!.unit.factor >= 86400) ? this.today() : this.now());
+		if (this.take("ago")) return add(now(), left, -1, this.o);
+		const sign = this.take("before") ? -1 : this.take("after", "from") ? 1 : fail();
+		return add(this.take("now") ? now() : this.date(this.unary()), left, sign, this.o);
+	}
+
+	/** "20 is 10% of what", "180 is 10% off what", "50 is 1/5 of what" */
+	private whole(left: Value): Value {
+		let part = this.postfix();
+		while (this.take("/")) part = divide(part, this.postfix(), this.o);
+		const share = this.quantity(part);
+		if (share.terms.length) return fail();
+		const factor = this.take("of") ? share.n : this.take("on") ? 1 + share.n : this.take("off") ? 1 - share.n : fail();
+		this.need("what");
+		return divide(left, qty(factor), this.o);
+	}
+
+	/** "30 hours at $30/hour" is $900, "$500 at $20/hour" is 25 hours, "3 at $4 each" is $12. */
+	private atRate(left: Value): Value {
+		this.need("at");
+		const rate = this.unary();
+		if (left.type !== "quantity" || rate.type !== "quantity") return fail();
+		const over = rate.terms.filter((t) => t.pow < 0).map((t) => ({ unit: t.unit, pow: -t.pow })), top = rate.terms.filter((t) => t.pow > 0);
+		if (!over.length) {
+			if (left.terms.length || !top.length) return fail();
+			this.take("each");
+			return multiply(left, rate, this.o);
+		}
+		const dims = dimsOf(left.terms);
+		if (sameDims(dims, dimsOf(over))) return multiply(left, rate, this.o);
+		return sameDims(dims, dimsOf(top)) ? divide(left, rate, this.o) : fail();
 	}
 
 	private target(left: Value, word: string, start: number): Value {
@@ -530,8 +572,11 @@ class Parser {
 
 	private root(v: Value, n: number): Value {
 		const q = this.quantity(v);
-		if (q.n < 0 && n === 2) throw new CalcError("Can't take the square root of a negative number", true);
-		return qty(n === 2 ? Math.sqrt(q.n) : Math.cbrt(q.n), q.terms.map((t) => ({ unit: t.unit, pow: t.pow / n })));
+		if (!n) throw new CalcError("There's no 0th root", true);
+		if (q.n < 0 && n % 2 === 0) throw new CalcError(`Can't take the ${n === 2 ? "square" : `${n}th`} root of a negative number`, true);
+		if (q.n < 0 && !Number.isInteger(n)) throw new CalcError("Can't take that root of a negative number", true);
+		const size = Math.abs(q.n), root = n === 2 ? Math.sqrt(size) : n === 3 ? Math.cbrt(size) : Number((size ** (1 / n)).toPrecision(14));
+		return qty(q.n < 0 ? -root : root, q.terms.map((t) => ({ unit: t.unit, pow: t.pow / n })));
 	}
 
 	private postfix(): Value {
@@ -674,6 +719,13 @@ class Parser {
 			}
 			this.i = at;
 			if (named) return fail();
+		}
+		// "root 5 of 100", "root 3 (8)"
+		if (name === "root" && this.t?.type === "number") {
+			const n = this.t.n;
+			this.i++;
+			if (!this.take("of") && !this.is("(")) return fail();
+			return this.root(this.unary(), n);
 		}
 		if (!this.is("(")) {
 			if (!FUNCTIONS[name]) return fail();

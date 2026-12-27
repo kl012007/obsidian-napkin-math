@@ -25,11 +25,13 @@ const cases: Record<string, [string, string][]> = {
 		["sin(30°)", "0.5"], ["sin(90 degrees)", "1"], ["log 1000", "3"], ["ln e", "1"], ["abs(-5 km)", "5 km"], ["sqrt(16 m²)", "4 m"], ["cbrt 27", "3"],
 		["log 2 (10)", "3.32"], ["log 20 base 4", "2.16"], ["log(8) base 2", "3"], ["log base 2 of 8", "3"], ["log 0 base 2", "log isn't defined for that number"], ["sinh 3", "10.02"], ["tanh(1)", "0.76"],
 		["asin(0.5)", "0.52 rad"], ["asin(0.5) in degrees", "30°"], ["arcsin 0.5 in degrees", "30°"], ["asind(0.5)", "30°"], ["sind(90)", "1"], ["sin(asin(0.5))", "0.5"],
+		["π × 2", "6.28"], ["2π", "6.28"], ["root 5 of 100", "2.51"], ["root 3 (8)", "2"], ["root 5 of -32", "-2"], ["root 4 of -16", "Can't take the 4th root of a negative number"], ["sqrt(-4)", "Can't take the square root of a negative number"],
 	],
 	percentages: [
 		["20% of 50", "10"], ["100 + 8%", "108"], ["$50 - 10%", "$45.00"], ["5% on $30", "$31.50"], ["6% off 40", "37.6"], ["20 as a % of 50", "40%"], ["20 is what % of 50", "40%"],
 		["20 is what percent of 50", "40%"], ["50 to 75 as %", "50%"], ["50 to 75 is what %", "50%"], ["6% of what is 30", "500"], ["6% on what is 53", "50"], ["6% off what is 47", "50"],
-		["10% + 5%", "15%"], ["0.25 as %", "25%"], ["70 as % on 60", "16.67%"], ["180 is what % off 200", "10%"], ["180 is what % on 150", "20%"], ["3/20 is what %", "15%"], ["45 as % off 60", "25%"], ["what is 15% of 80?", "12"], ["10% of $40 + $5", "$9.00"], ["12.5%", "12.5%"],
+		["10% + 5%", "15%"], ["0.25 as %", "25%"], ["70 as % on 60", "16.67%"], ["180 is what % off 200", "10%"], ["180 is what % on 150", "20%"], ["3/20 is what %", "15%"],
+		["20 is 10% of what", "200"], ["$180 is 10% off what?", "$200.00"], ["220 is 10% on what", "200"], ["50 is 1/5 of what", "250"], ["5 is 100% off what", "Can't divide by zero"], ["45 as % off 60", "25%"], ["what is 15% of 80?", "12"], ["10% of $40 + $5", "$9.00"], ["12.5%", "12.5%"],
 	],
 	units: [
 		["5 km + 300 m", "5.3 km"], ["5 km in miles", "3.11 mi"], ["6 ft 2 in in cm", "187.96 cm"], ["5 in in cm", "12.7 cm"], ["5 in to cm", "12.7 cm"], ["72 kg to lb", "158.73 lb"],
@@ -46,6 +48,7 @@ const cases: Record<string, [string, string][]> = {
 		["$45/hour * 3 hours", "$135.00"], ["$45/hour * 90 min", "$67.50"], ["$90 / $45/hour", "2 hours"], ["$99 per month * 1 year", "$1,188.00"], ["$99/month in $/year", "$1,188.00/year"],
 		["$20 a day * 1 week", "$140.00"], ["$3M / 4", "$750,000.00"], ["$5m", "$5,000,000.00"], ["$1.50 * 3", "$4.50"], ["-$5 + $2", "-$3.00"], ["$10 + €8", "$20.00"], ["¥1500 / 7", "¥214"],
 		["5 CHF in USD", "No exchange rate for CHF"], ["5 CHF + 5 CHF", "10.00 CHF"], ["$0.30/kWh * 2 kW * 5 hours", "$3.00"], ["USD 20 * 2", "$40.00"], ["$60 / 3", "$20.00"], ["3 hours * $20", "$60.00"], ["420 km / 15 km/L * $1.60", "$44.80"], ["5 hours * 2 kW * $0.30/kWh", "$3.00"], ["$20 CAD * 2", "CA$40.00"],
+		["30 hours at $30/hour", "$900.00"], ["90 min at $30/hour", "$45.00"], ["$500 at $20/hour", "25 hours"], ["120 km at 60 km/h", "2 hours"], ["3 GB at 10 MB/s in minutes", "5 min"], ["3 coffees at $4 each", "$12.00"], ["30 kg at $30/hour", ""],
 		["$1,000 after 5 years at 7%", "$1,402.55"], ["$1,000 at 7% for 5 years compounding monthly", "$1,417.63"], ["monthly repayment on $10,000 over 6 years at 6%", "$165.73"],
 	],
 	formats: [
@@ -59,6 +62,9 @@ const cases: Record<string, [string, string][]> = {
 		["weeks until 25 March 2026", "3 weeks"], ["workdays from March 2 to March 9", "5 workdays"], ["today + 10 workdays", "Wed, Mar 18, 2026"], ["March 5 2026 - March 1 2026", "4 days"],
 		["9am to 5:30pm", "8 h 30 min"], ["10pm to 6am", "8 h"], ["9:30am + 2 hours 15 min", "11:45 AM"], ["17:45 - 9:15", "8 h 30 min"], ["(9am to 5pm) * $20/hour", "$160.00"],
 		["now", "Wed, Mar 4, 2026, 10:30 AM"], ["now + 90 min", "Wed, Mar 4, 2026, 12:00 PM"], ["next friday", "Fri, Mar 6, 2026"], ["last monday", "Mon, Mar 2, 2026"], ["2024-02-29 + 1 year", "Fri, Feb 28, 2025"], ["April 1, 2019 - 3 months 5 days", "Thu, Dec 27, 2018"],
+		["3 days ago", "Sun, Mar 1, 2026"], ["2 hours ago", "Wed, Mar 4, 2026, 8:30 AM"], ["4 days from now", "Sun, Mar 8, 2026"], ["3 weeks from today", "Wed, Mar 25, 2026"], ["2 months 3 days ago", "Thu, Jan 1, 2026"],
+		["3 weeks after March 14, 2019", "Thu, Apr 4, 2019"], ["28 days before March 12", "Thu, Feb 12, 2026"], ["2 months 3 days after June 5", "Sat, Aug 8, 2026"], ["2 workdays before March 9", "Thu, Mar 5, 2026"], ["2 hours before 9am", "7:00 AM"],
+		["$50 before tax", "$50.00"], ["1 week from Monday", "Mon, Mar 16, 2026"],
 		["Tokyo time", "4:30 PM"], ["New York time", "2:30 AM"], ["7:30am LAX to Japan", "12:30 AM"], ["7:30am XYZ to Japan", 'Don\'t know the place "XYZ"'], ["9am flight to Rome", "9:00 AM"], ["2:30 pm HKT in Berlin", "7:30 AM"],
 		["3pm GMT+8 to Paris", "8:00 AM"], ["2pm UTC+5:30 in London", "8:30 AM"], ["3pm GMT + 2 hours", "8:00 PM"], ["3pm GMT+2 hours", "8:00 PM"],
 		["3pm London", "6:00 PM"], ["3pm in Tokyo", "9:00 PM"], ["3pm New York in Tokyo", "Thu 5:00 AM"], ["time in San Francisco", "Tue 11:30 PM"], ["now in Tokyo", "Wed, Mar 4, 2026, 4:30 PM"],
