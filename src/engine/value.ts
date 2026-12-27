@@ -1,3 +1,4 @@
+import { asLocal } from "./zones";
 import { CustomUnits, RATIO_NAMES, Term, Unit, ZERO_DECIMAL, currencySymbol, unitById, Dims } from "./units";
 
 /**
@@ -23,12 +24,12 @@ export interface Options {
 	/** Units of each currency per one US dollar. */
 	rates: Record<string, number>;
 	/** Called when a line needs an exchange rate, so rates are only fetched if used. */
-	onRateUsed?: () => void;
+	onRateUsed?: (unit: Unit) => void;
 	now: () => Date;
 	units?: CustomUnits;
 }
 
-export type Format = { kind: "hex" | "bin" | "oct" | "sci" | "fraction" } | { kind: "places"; places: number } | { kind: "split"; units: Unit[] };
+export type Format = { kind: "hex" | "bin" | "oct" | "sci" | "fraction" | "plain" } | { kind: "places"; places: number } | { kind: "split"; units: Unit[] };
 
 export interface Quantity {
 	type: "quantity";
@@ -47,8 +48,11 @@ export interface DateValue {
 	hasDate: boolean;
 	hasYear: boolean;
 	zone?: string;
+	/** Show it as 2026-03-04T10:30:00+03:00. */
+	iso?: boolean;
 }
-export type Value = Quantity | Percent | DateValue;
+export interface Bool { type: "bool"; b: boolean }
+export type Value = Quantity | Percent | DateValue | Bool;
 
 export const qty = (n: number, terms: Term[] = [], format?: Format): Quantity => ({ type: "quantity", n, terms, format });
 
@@ -72,8 +76,9 @@ export const isTime = (v: Value): v is Quantity => v.type === "quantity" && same
 
 function unitFactor(unit: Unit, o: Options): number {
 	if (!unit.currency) return unit.factor;
-	o.onRateUsed?.();
-	const rate = unit.id === "USD" ? 1 : o.rates[unit.id];
+	if (unit.id === "USD") return 1;
+	o.onRateUsed?.(unit);
+	const rate = o.rates[unit.id];
 	if (!rate) throw new CalcError(`No exchange rate for ${unit.id}`, true);
 	return 1 / rate;
 }
@@ -147,8 +152,26 @@ function simplify(n: number, terms: Term[], o: Options): Quantity {
 const scalar = (v: Value): Quantity => {
 	if (v.type === "percent") return qty(v.n / 100);
 	if (v.type === "date") throw new CalcError("Dates can only be added to or subtracted from", true);
+	if (v.type === "bool") throw new CalcError("That doesn't work with true or false", true);
 	return v;
 };
+
+export type Comparison = "==" | "!=" | "<" | ">" | "<=" | ">=";
+export function compare(a: Value, b: Value, how: Comparison, o: Options): boolean {
+	let x: number, y: number;
+	if (a.type === "bool" || b.type === "bool") {
+		if (a.type !== b.type || !["==", "!="].includes(how)) throw new CalcError("true and false can only equal each other", true);
+		[x, y] = [Number((a as Bool).b), Number((b as Bool).b)];
+	} else if (a.type === "date" || b.type === "date") {
+		if (a.type !== "date" || b.type !== "date") throw new CalcError("A date can only be compared with a date", true);
+		[x, y] = [a.ms, b.ms];
+	} else {
+		const left = scalar(a), right = scalar(b);
+		[x, y] = [left.n, left.terms.length && right.terms.length ? convert(right, left.terms, o).n : right.n];
+	}
+	const same = x === y || Math.abs(x - y) <= 1e-12 * Math.max(Math.abs(x), Math.abs(y)); // 0.1 + 0.2 == 0.3
+	return { "==": same, "!=": !same, "<": x < y && !same, ">": x > y && !same, "<=": x < y || same, ">=": x > y || same }[how];
+}
 
 export function multiply(a: Value, b: Value, o: Options): Quantity {
 	const x = scalar(a), y = scalar(b);
@@ -174,7 +197,8 @@ export function add(a: Value, b: Value, sign: 1 | -1, o: Options): Value {
 	if (a.type === "date" || b.type === "date") return addDates(a, b, sign, o);
 	if (b.type === "percent") {
 		if (a.type === "percent") return { type: "percent", n: plus(a.n, sign * b.n) };
-		return qty(a.n * (1 + (sign * b.n) / 100), a.terms, a.format);
+		const x = scalar(a);
+		return qty(x.n * (1 + (sign * b.n) / 100), x.terms, x.format);
 	}
 	const x = scalar(a), y = scalar(b);
 	if (!x.terms.length) return qty(plus(x.n, sign * y.n), y.terms, y.format);
@@ -232,6 +256,7 @@ function addDates(a: Value, b: Value, sign: 1 | -1, o: Options): Value {
 	}
 	const date = a as DateValue;
 	if (b.type === "percent") throw new CalcError("Can't add a percentage to a date", true);
+	if (b.type === "bool") throw new CalcError("That doesn't work with true or false", true);
 	if (b.parts) return b.parts.reduce<Value>((d, part) => addDates(d, part, sign, o), date);
 	const unit = b.terms.length === 1 && b.terms[0]!.pow === 1 ? b.terms[0]!.unit : undefined;
 	if (b.terms.length && !sameDims(dimsOf(b.terms), { T: 1 }) && unit?.id !== "workday") throw new CalcError(`Can't add ${describe(b.terms)} to a date`, true);
@@ -337,10 +362,12 @@ function formatQuantity(q: Quantity, o: Options): string {
 	if (f?.kind === "places") number = formatNumber(q.n, o, f.places);
 	else if (f?.kind === "sci") number = Number(q.n.toPrecision(12)).toExponential().replace("e+", "e").replace(".", o.commaDecimal ? "," : ".");
 	else if (f?.kind === "fraction") number = toFraction(q.n);
+	else if (f?.kind === "plain") number = String(q.n);
 	else if (f) {
 		const base = { hex: 16, bin: 2, oct: 8 }[f.kind], prefix = { hex: "0x", bin: "0b", oct: "0o" }[f.kind];
 		number = (q.n < 0 ? "-" : "") + prefix + Math.abs(Math.round(q.n)).toString(base).toUpperCase();
-	} else if (code && Math.abs(q.n) < 1e15 && (q.n === 0 || Math.abs(q.n) >= 0.005 || ZERO_DECIMAL.has(code.id))) number = formatNumber(q.n, o, ZERO_DECIMAL.has(code.id) ? 0 : 2);
+	} else if (code?.crypto) number = formatNumber(q.n, { ...o, decimals: 8 });
+	else if (code && Math.abs(q.n) < 1e15 && (q.n === 0 || Math.abs(q.n) >= 0.005 || ZERO_DECIMAL.has(code.id))) number = formatNumber(q.n, o, ZERO_DECIMAL.has(code.id) ? 0 : 2);
 	else number = formatNumber(q.n, o);
 
 	if (code) {
@@ -385,7 +412,18 @@ function toFraction(n: number): string {
 	return `${sign}${whole ? `${whole} ` : ""}${best.num}/${best.den}`;
 }
 
+function isoText(d: DateValue): string {
+	const local = d.zone ? asLocal(d.ms, d.zone) : new Date(d.ms);
+	const two = (n: number) => String(Math.floor(n)).padStart(2, "0");
+	const day = `${String(local.getFullYear()).padStart(4, "0")}-${two(local.getMonth() + 1)}-${two(local.getDate())}`;
+	if (!d.hasTime) return day;
+	const clock = Date.UTC(local.getFullYear(), local.getMonth(), local.getDate(), local.getHours(), local.getMinutes(), local.getSeconds());
+	const ahead = Math.round((clock - d.ms) / 60000), size = Math.abs(ahead);
+	return `${day}T${two(local.getHours())}:${two(local.getMinutes())}:${two(local.getSeconds())}${ahead ? `${ahead > 0 ? "+" : "-"}${two(size / 60)}:${two(size % 60)}` : "Z"}`;
+}
+
 function formatDate(d: DateValue, o: Options): string {
+	if (d.iso) return isoText(d);
 	const date = new Date(d.ms), now = o.now();
 	const zone = d.zone ? { timeZone: d.zone } : {};
 	const day = (x: Date) => x.toLocaleDateString("en-CA", zone);
@@ -402,5 +440,6 @@ function formatDate(d: DateValue, o: Options): string {
 export function format(v: Value, o: Options): string {
 	if (v.type === "percent") return `${formatNumber(v.n, o)}%`;
 	if (v.type === "date") return formatDate(v, o);
+	if (v.type === "bool") return String(v.b);
 	return formatQuantity(v, o);
 }

@@ -14,11 +14,12 @@ export interface Settings {
 	/** Path of the note whose names and units work in every sheet. */
 	definitions: string;
 	rateCache: RateCache;
+	cryptoCache: RateCache;
 }
 
 export const DEFAULTS: Settings = {
 	decimals: 2, commaDecimal: false, dateOrder: "auto", dollar: "USD", homeCurrency: "USD", liveRates: true, keyRow: "mobile", folder: "", definitions: "",
-	rateCache: { rates: {}, fetchedAt: 0 },
+	rateCache: { rates: {}, fetchedAt: 0 }, cryptoCache: { rates: {}, fetchedAt: 0 },
 };
 
 const DOLLARS: Record<string, string> = {
@@ -61,7 +62,7 @@ export class NapkinSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName("Currency").setHeading();
 		new Setting(containerEl).setName("$ means").addDropdown((c) => c.addOptions(DOLLARS).setValue(s.dollar).onChange(async (v) => { s.dollar = v; await save(); }));
 		new Setting(containerEl).setName("Download exchange rates")
-			.setDesc("Fetches rates from open.er-api.com when you convert between currencies, at most twice a day. Nothing from your notes is sent.")
+			.setDesc("Fetches rates from open.er-api.com when you convert between currencies, at most twice a day, and cryptocurrency prices from api.coinbase.com when you use one, at most once an hour. Nothing from your notes is sent.")
 			.addToggle((c) => c.setValue(s.liveRates).onChange(async (v) => { s.liveRates = v; await save(); }));
 		const age = s.rateCache.fetchedAt ? `Last updated ${moment(s.rateCache.fetchedAt).fromNow()}.` : "No rates downloaded yet.";
 		const status = new Setting(containerEl).setName("Exchange rates").setDesc(createFragment((f) => {

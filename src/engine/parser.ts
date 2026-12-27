@@ -1,7 +1,7 @@
 import { Name, SOFT, Token, tokenize } from "./lexer";
 import { Term, Unit, unitById } from "./units";
 import {
-	CalcError, DateValue, Format, Options, Quantity, Value, add, convert, difference, dimsOf, divide, isTime, multiply, power, qty, roundTo, roundToStep, sameDims, workdaysBetween,
+	CalcError, Comparison, DateValue, Format, Options, Quantity, Value, add, compare, convert, difference, dimsOf, divide, isTime, multiply, power, qty, roundTo, roundToStep, sameDims, workdaysBetween,
 } from "./value";
 import { asLocal, matchZone, wallClockIn } from "./zones";
 
@@ -67,6 +67,11 @@ export function evaluate(src: string, ctx: Context): Result {
 		const before = rest[i - 1]?.type === "unknown";
 		if (before && t.type === "word" && t.text === "time") return false; // "cooking time" isn't the time now
 		if (before && isIn(t) && rest[i + 1]?.type === "unknown") return false; // "lunch in Rome" isn't inches
+		if (isOwnUnit(t)) {
+			// With "1 lunch = $8" set, "$20 lunch" is still $20. "2 lunches" and "in lunches" mean the unit.
+			const last = rest[i - 1];
+			return last?.type === "number" ? rest[i - 2]?.type !== "money" : isIn(last) || UNIT_FOLLOWS.has(last?.text ?? "");
+		}
 		return t.type !== "unknown";
 	};
 	for (const keep of [known, (t: Token, i: number) => known(t, i) && !(t.type === "word" && SOFT.has(t.text))]) {
@@ -81,15 +86,20 @@ export function evaluate(src: string, ctx: Context): Result {
 	return fail();
 }
 
+const UNIT_FOLLOWS = new Set(["/", "per", "in", "to", "as", "into", "a", "an", "each", "every", "and", ","]);
+const isOwnUnit = (t: Token): boolean => t.type === "unit" && t.terms[0]!.unit.id.startsWith("custom ");
 const isIn = (t: Token | undefined): boolean => t?.type === "unit" && t.text.toLowerCase() === "in";
 const converts = (t: Token | undefined): boolean => isIn(t) || (t?.type === "word" && ["in", "to", "as", "into"].includes(t.text));
 
 /** Words for math that isn't supported. Without them the rest of the line would mean something else. */
 const UNSUPPORTED = /^(?:prime|median|gcd|lcm|permutations?|combinations?|clamp|random|cot|csc|coth|csch|remainder|midpoint|deviation)$/i;
 
+const COMPARISONS = ["==", "!=", "<", ">", "<=", ">="];
+
 /** True when skipping a word is sure to change the answer, as in "foo(3)" or "2,100 to nearest thousand". */
 function needsEveryWord(tokens: Token[]): boolean {
 	return tokens.some((t, i) => {
+		if (t.type === "op" && COMPARISONS.includes(t.text)) return true;
 		const before = tokens[i - 1], after = tokens[i + 1];
 		if (t.text === "nearest") return ["to", "the"].includes(before?.text ?? "") && (after?.type === "number" || !!SCALES[after?.text ?? ""]);
 		if (t.type !== "unknown") return false;
@@ -200,9 +210,38 @@ class Parser {
 		if (this.phrase("what", "is") || this.take("whats")) this.take("the");
 		// "mon" alone is more likely half a word than a day.
 		if (this.tokens.length === 1 && this.t?.type === "word" && WEEKDAYS.includes(this.t.text)) fail();
-		const value = this.expression();
+		const value = this.either();
 		if (this.t) fail();
 		return { value };
+	}
+
+	// ------------------------------------------------ true and false
+
+	private either(): Value {
+		let left = this.both();
+		while (left.type === "bool" && this.take("or")) {
+			const right = this.truth(this.both());
+			left = { type: "bool", b: left.b || right };
+		}
+		return left;
+	}
+	private both(): Value {
+		let left = this.comparison();
+		while (left.type === "bool" && this.take("and")) {
+			const right = this.truth(this.comparison());
+			left = { type: "bool", b: left.b && right };
+		}
+		return left;
+	}
+	private comparison(): Value {
+		if (this.take("not")) return { type: "bool", b: !this.truth(this.comparison()) };
+		const left = this.expression();
+		if (!this.is(...COMPARISONS)) return left;
+		const how = this.tokens[this.i++]!.text as Comparison;
+		return { type: "bool", b: compare(left, this.expression(), how, this.o) };
+	}
+	private truth(v: Value): boolean {
+		return v.type === "bool" ? v.b : fail();
 	}
 
 	private aggregateWord(): Aggregate | undefined {
@@ -361,9 +400,12 @@ class Parser {
 		}
 		this.i = at;
 		if (left.type === "date") {
+			if (this.take("timestamp") || (this.take("unix") && (this.take("time", "timestamp") || true))) return this.timestamp(left);
+			if (this.take("iso8601", "iso")) return { ...left, iso: true };
 			const zone = this.zone();
 			if (zone) return { ...left, zone, hasTime: true };
 		} else {
+			if (this.take("date")) return this.fromTimestamp(left);
 			const units = this.attempt(() => this.unitTarget());
 			if (units) {
 				if (left.type === "percent") return fail();
@@ -384,6 +426,18 @@ class Parser {
 		const r = divide(right, left, this.o);
 		if (r.terms.length) return fail();
 		return { type: "percent", n: (r.n - 1) * 100 };
+	}
+
+	/** Seconds since the start of 1970 */
+	private timestamp(d: DateValue): Quantity {
+		return qty(Math.floor(d.ms / 1000), [], { kind: "plain" });
+	}
+	private fromTimestamp(v: Value): DateValue {
+		// Smaller numbers are more likely to be something else, as in "1,200 to date".
+		if (v.type !== "quantity" || v.terms.length || Math.abs(v.n) < 1e8) return fail();
+		const ms = Math.abs(v.n) < 1e11 ? v.n * 1000 : v.n;
+		if (Math.abs(ms) > 8.64e15) throw new CalcError("That date is out of range", true);
+		return { type: "date", ms, hasTime: true, hasDate: true, hasYear: true };
 	}
 
 	/** "nearest 5", "nearest hundred", "nearest 16th", "2 dp" */
@@ -463,6 +517,7 @@ class Parser {
 	private quantity(v: Value): Quantity {
 		if (v.type === "percent") return qty(v.n / 100);
 		if (v.type === "date") throw new CalcError("That doesn't work with a date", true);
+		if (v.type === "bool") throw new CalcError("That doesn't work with true or false", true);
 		return v;
 	}
 
@@ -560,7 +615,7 @@ class Parser {
 	private unary(): Value {
 		if (this.take("-")) {
 			const v = this.unary();
-			if (v.type === "date") return fail();
+			if (v.type === "date" || v.type === "bool") return fail();
 			return v.type === "percent" ? { ...v, n: -v.n } : qty(-v.n, v.terms, v.format);
 		}
 		if (this.take("+")) return this.unary();
@@ -611,7 +666,7 @@ class Parser {
 			case "date": case "clock": return this.dateAndTime();
 			case "op":
 				if (this.take("(")) {
-					const v = this.expression();
+					const v = this.either();
 					if (this.t) this.need(")");
 					return v;
 				}
@@ -687,6 +742,9 @@ class Parser {
 		const kind = this.peek()?.text === "(" ? undefined : this.aggregateWord();
 		if (kind) return this.ctx.aggregate(kind, this.tags());
 		if (this.take("prev", "previous", "above", "ans")) return this.ctx.previous ?? fail();
+		if (this.take("true")) return { type: "bool", b: true };
+		if (this.take("false")) return { type: "bool", b: false };
+		if (this.take("timestamp")) return this.timestamp(this.now());
 		if (this.take("pi")) return qty(Math.PI);
 		if (this.take("tau")) return qty(2 * Math.PI);
 		if (this.take("e")) return qty(Math.E);
@@ -738,6 +796,7 @@ class Parser {
 		const args = [this.expression()];
 		while (this.take(",")) args.push(this.expression());
 		if (this.t) this.need(")");
+		if (name === "fromunix") return args.length === 1 ? this.fromTimestamp(args[0]!) : fail();
 		if (FUNCTIONS[name]) {
 			if (name === "round" && args.length === 2) return this.rounded(args[0]!, this.quantity(args[1]!).n);
 			if (name === "log" && args.length === 1 && this.take("base")) return this.logarithm(args[0]!, this.quantity(this.unary()).n);

@@ -31,6 +31,9 @@ export interface Shared {
 
 const ASSIGN = /^([\p{L}_][\p{L}\p{N}_ '’&.-]*?)\s*([-+*/])?=(?!=)\s*(.+)$/u;
 const UNIT = /^1 +(\p{L}[\p{L}\p{N} ]*?)\s*=(?!=)\s*(.+)$/u;
+const IF = /^if\s+(.+?)\s+then\s+(.+?)(?:\s+else\s+(.+))?$/iu;
+/** "$5 if nights > 3 else $8", "false unless paid" */
+const IF_LAST = /^(.+?)\s+(if|unless)\s+(.+?)(?:\s+else\s+(.+))?$/iu;
 const LABEL = /^([^:=]*\p{L}[^:=]*):(?=\s|[^\s\d/])\s*(.*)$/u;
 
 function clean(line: string, markdown: boolean): string {
@@ -104,30 +107,50 @@ function workOut(lines: string[], sheet: SheetOptions): { results: LineResult[];
 	sort();
 	const aggregate = (kind: Aggregate, tags?: string[]): Value => (tags ? summarizeTagged(rows, kind, tags, o) : summarize(rows, kind, o));
 
-	const results = lines.map((raw): LineResult => {
-		const heading = /^\s*#{1,6}\s/.test(raw) || /^\s*(-{3,}|={3,}|\*{3,})\s*$/.test(raw);
-		if (heading) { rows.push({ kind: "break" }); return {}; }
-		if (!raw.trim()) { rows.push({ kind: "blank" }); return {}; }
-		const { text: src, tags } = splitTags(clean(raw, o.markdown));
-		if (!src || src.startsWith("#")) { rows.push({ kind: "text" }); return {}; }
+	const evaluateHere = (body: string, before = previous) => evaluate(body, { options: o, names: sorted, previous: before, aggregate });
 
+	/** Whether a condition holds, or undefined when it isn't one. */
+	const holds = (condition: string): boolean | undefined => {
+		try {
+			const { value } = evaluateHere(condition.replace(/(^|[^=<>!])=(?!=)/g, "$1=="));
+			return value.type === "bool" ? value.b : undefined;
+		} catch (e) {
+			if (!(e instanceof CalcError) || e.shown) throw e;
+			return undefined;
+		}
+	};
+	/** The side of an "if" that applies. Empty when there is none, and the text itself when it isn't an "if". */
+	const choose = (text: string): string => {
+		const first = IF.exec(text), last = first ? null : IF_LAST.exec(text);
+		const condition = first?.[1] ?? last?.[3];
+		if (!condition) return text;
+		const met = holds(condition);
+		if (met === undefined) {
+			if (/[=<>≤≥≠]/.test(condition)) throw new CalcError("Not math");
+			return text; // "$5 if it rains"
+		}
+		if (first) return choose((met ? first[2] : first[3]) ?? "");
+		if (met === (last![2]!.toLowerCase() === "if")) return last![1]!;
+		const flag = /^(true|false)$/i.exec(last![1]!);
+		return last![4] !== undefined ? choose(last![4]) : flag ? String(flag[1]!.toLowerCase() === "false") : "";
+	};
+
+	const readLine = (line: string, tags: string[]): LineResult => {
+		const src = IF.test(line) ? choose(line) : line;
+		if (!src) { rows.push({ kind: "text" }); return {}; }
 		const unit = UNIT.exec(src) ?? /^(\p{L}[\p{L}\p{N} ]*?)\s*=\s*new unit$/iu.exec(src);
 		if (unit) {
-			rows.push({ kind: "text" });
-			try {
-				const unitName = unit[1]!;
-				if (!unit[2]) {
-					if (isGrammar(unitName) || lookupUnit(unitName, o.dollar)) throw new CalcError(`"${unitName}" already means something`, true);
-					const value = qty(1, [{ unit: defineUnit(units, unitName), pow: 1 }]);
-					return { text: format(value, o), value };
-				}
-				const { value } = evaluate(unit[2], { options: o, names: sorted, previous, aggregate });
+			const unitName = unit[1]!;
+			let value: Value;
+			if (unit[2]) {
+				({ value } = evaluateHere(unit[2]));
 				addUnit(units, unitName, value, o);
-				return { text: format(value, o), value };
-			} catch (e) {
-				if (!(e instanceof CalcError)) throw e;
-				return e.shown ? { text: e.message, error: true } : {};
+			} else {
+				if (isGrammar(unitName) || lookupUnit(unitName, o.dollar)) throw new CalcError(`"${unitName}" already means something`, true);
+				value = qty(1, [{ unit: defineUnit(units, unitName), pow: 1 }]);
 			}
+			rows.push({ kind: "text" });
+			return { text: format(value, o), value };
 		}
 
 		let name: string | undefined, body = src, assigned = false, op: string | undefined;
@@ -141,19 +164,31 @@ function workOut(lines: string[], sheet: SheetOptions): { results: LineResult[];
 		} else if (previous && /^(?:[+*/×÷^]|[-−]\s)/.test(src) && !/^\*\S*\p{L}/u.test(src)) {
 			body = `prev ${src}`; // a line starting with an operator carries on from the last answer
 		}
+		if (!body) throw new CalcError("Empty");
+		body = choose(body);
+		if (!body) { rows.push({ kind: "text" }); return {}; }
 		if (assigned && op) body = `prev ${op} (${body})`;
+		const start = op ? names.get(keyOf(name!)) : previous;
+		const result = evaluateHere(body, start);
+		if (!name && /^(?:true|false)$/i.test(src)) throw new CalcError("Just a word");
+		const text = format(result.value, o);
+		const isTotal = result.aggregate === "sum" || result.aggregate === "grand";
+		const usable = !!name && (assigned || !isReserved(name, o.dollar, units));
+		if (usable) define(name!, result.value);
+		if (usable && assigned) set.set(keyOf(name!), result.value);
+		rows.push(result.aggregate ? (isTotal && !result.tagged ? { kind: "sum", value: result.value } : { kind: "text" }) : { kind: "item", value: result.value, tags });
+		previous = result.value;
+		return { text, value: result.value, name: usable ? name : undefined, isTotal };
+	};
+
+	const results = lines.map((raw): LineResult => {
+		const heading = /^\s*#{1,6}\s/.test(raw) || /^\s*(-{3,}|={3,}|\*{3,})\s*$/.test(raw);
+		if (heading) { rows.push({ kind: "break" }); return {}; }
+		if (!raw.trim()) { rows.push({ kind: "blank" }); return {}; }
+		const { text: src, tags } = splitTags(clean(raw, o.markdown));
+		if (!src || src.startsWith("#")) { rows.push({ kind: "text" }); return {}; }
 		try {
-			if (!body) throw new CalcError("Empty");
-			const start = op ? names.get(keyOf(name!)) : previous;
-			const result = evaluate(body, { options: o, names: sorted, previous: start, aggregate });
-			const text = format(result.value, o);
-			const isTotal = result.aggregate === "sum" || result.aggregate === "grand";
-			const usable = !!name && (assigned || !isReserved(name, o.dollar, units));
-			if (usable) define(name!, result.value);
-			if (usable && assigned) set.set(keyOf(name!), result.value);
-			rows.push(result.aggregate ? (isTotal && !result.tagged ? { kind: "sum", value: result.value } : { kind: "text" }) : { kind: "item", value: result.value, tags });
-			previous = result.value;
-			return { text, value: result.value, name: usable ? name : undefined, isTotal };
+			return readLine(src, tags);
 		} catch (e) {
 			if (!(e instanceof CalcError)) throw e;
 			rows.push({ kind: "text" });

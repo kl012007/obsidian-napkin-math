@@ -32,10 +32,10 @@ const WORDS = new Set((
 ).split(" "));
 
 /** Words that only mean something inside a phrase, such as "rounded up". A line may still be labelled "Up". */
-const PHRASE_WORDS = new Set("up down base ago before".split(" "));
+const PHRASE_WORDS = new Set("up down base ago before true false not or timestamp date unix iso iso8601 fromunix".split(" "));
 
 /** Words that are filler when they turn up in prose: "Dinner at Luigi's $40". */
-export const SOFT = new Set("at for on over a an and from is after the by with to through each every time next last above square places nearest what whats round count total up down base before".split(" "));
+export const SOFT = new Set("at for on over a an and from is after the by with to through each every time next last above square places nearest what whats round count total up down base before true false not or date unix iso".split(" "));
 
 /** Words a unit can't be called, because a line would read them as something else. */
 export const isGrammar = (name: string): boolean => {
@@ -73,7 +73,16 @@ function readDate(rest: string, o: Options): { value: DateValue; length: number 
 		if (!value) throw new CalcError("That date doesn't exist", true);
 		return { value, length: m[0].length };
 	};
-	let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(rest);
+	let m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d)?(?![\p{L}\d:])/iu.exec(rest);
+	if (m) {
+		const day = done(m, makeDate(+m[1]!, +m[2]! - 1, +m[3]!, true)), [h, min, s] = [+m[4]!, +m[5]!, +(m[6] ?? 0)];
+		if (h > 23 || min > 59 || s > 59) throw new CalcError("That time doesn't exist", true);
+		const offset = /^([+-])(\d\d):?(\d\d)$/.exec(m[7] ?? "");
+		const ahead = offset ? (offset[1] === "-" ? -1 : 1) * (+offset[2]! * 60 + +offset[3]!) : 0;
+		const ms = m[7] ? Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, h, min, s) - ahead * 60000 : new Date(+m[1]!, +m[2]! - 1, +m[3]!, h, min, s).getTime();
+		return { ...day, value: { ...day.value, ms, hasTime: true } };
+	}
+	m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(rest);
 	if (m) return done(m, makeDate(+m[1]!, +m[2]! - 1, +m[3]!, true));
 	m = /^(\d{1,2})([/.])(\d{1,2})\2(\d{4})(?!\d)/.exec(rest);
 	if (m) {
@@ -146,6 +155,12 @@ export function tokenize(src: string, names: Name[], o: Options): Token[] {
 				}
 			}
 		}
+		const stamp = boundary && /^(?:current|new) timestamp(?![\p{L}\p{Nd}])/iu.exec(rest)?.[0];
+		if (stamp) {
+			tokens.push({ type: "word", start: i, end: i + stamp.length, text: "timestamp" });
+			i += stamp.length;
+			continue;
+		}
 		const power = boundary && /^(?:raised )?to the power(?: of)?(?![\p{L}\p{Nd}])/iu.exec(rest)?.[0];
 		if (power) {
 			tokens.push({ type: "op", start: i, end: i + power.length, text: "^" });
@@ -208,6 +223,13 @@ export function tokenize(src: string, names: Name[], o: Options): Token[] {
 				i += word.length;
 			} else if (terms) push(word.length, { type: "unit", terms });
 			else push(word.length, { type: "unknown" });
+			continue;
+		}
+		const logic = /^(?:==|!=|<>|<=|>=|&&|\|\||[<>≤≥≠])/.exec(rest)?.[0];
+		if (logic) {
+			const text = { "<>": "!=", "≠": "!=", "≤": "<=", "≥": ">=", "&&": "and", "||": "or" }[logic] ?? logic;
+			tokens.push({ type: text === "and" || text === "or" ? "word" : "op", start: i, end: i + logic.length, text });
+			i += logic.length;
 			continue;
 		}
 		const op = /^(\*\*|->|→|[-+*/^%()!;,×÷−–·²³√])/.exec(rest)?.[0];

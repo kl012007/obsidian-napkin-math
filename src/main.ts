@@ -3,7 +3,7 @@ import { Editor, Events, MarkdownView, Notice, Platform, Plugin, TAbstractFile, 
 import { copyText } from "./answer";
 import { EditorParts, createEditorExtension, refresh } from "./editor";
 import { LineResult, Shared, SheetOptions, evaluateSheet, readDefinitions } from "./engine/sheet";
-import { RateService } from "./rates";
+import { CRYPTOCURRENCIES, CURRENCIES, RateService } from "./rates";
 import { CalcBlock, DrawnSheet, SheetSection } from "./reading";
 import { DEFAULTS, NapkinSettingTab, Settings, currencyKey } from "./settings";
 import { LANGUAGES, Sheet, definitionLines, findSheets } from "./sheets";
@@ -26,14 +26,19 @@ export default class NapkinMathPlugin extends Plugin {
 	readonly events = new Events();
 	private editorParts!: EditorParts;
 	private rates!: RateService;
+	private crypto!: RateService;
 	/** Text of the definitions note, and what it defines once a sheet has needed it. */
 	private definitions: { text: string; shared?: Shared } = { text: "" };
 	private lastFound: { key: string; sheets: Sheet[] } | undefined;
 
 	override async onload(): Promise<void> {
 		this.settings = Object.assign({}, DEFAULTS, await this.loadData());
-		this.rates = new RateService(() => this.settings.rateCache, () => this.settings.liveRates, async (cache) => {
+		this.rates = new RateService(CURRENCIES, () => this.settings.rateCache, () => this.settings.liveRates, async (cache) => {
 			this.settings.rateCache = cache;
+			await this.saveSettings();
+		});
+		this.crypto = new RateService(CRYPTOCURRENCIES, () => this.settings.cryptoCache, () => this.settings.liveRates, async (cache) => {
+			this.settings.cryptoCache = cache;
 			await this.saveSettings();
 		});
 
@@ -174,7 +179,7 @@ export default class NapkinMathPlugin extends Plugin {
 		const s = this.settings;
 		return {
 			markdown, decimals: s.decimals, commaDecimal: s.commaDecimal, dollar: s.dollar, dayFirst: s.dateOrder === "auto" ? deviceIsDayFirst() : s.dateOrder === "dmy",
-			rates: s.rateCache.rates, onRateUsed: () => this.rates.used(), now: () => new Date(),
+			rates: { ...s.rateCache.rates, ...s.cryptoCache.rates }, onRateUsed: (unit) => (unit.crypto ? this.crypto : this.rates).used(), now: () => new Date(),
 		};
 	}
 
@@ -238,6 +243,7 @@ export default class NapkinMathPlugin extends Plugin {
 	async updateRates(): Promise<void> {
 		try {
 			await this.rates.fetch();
+			if (this.settings.cryptoCache.fetchedAt) await this.crypto.fetch(); // only for people who use them
 			new Notice("Exchange rates updated.");
 		} catch (e) {
 			console.error(e);

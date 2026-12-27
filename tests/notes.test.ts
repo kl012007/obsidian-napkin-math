@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseRates } from "../src/engine/rates";
+import { parseCryptoRates, parseRates } from "../src/engine/rates";
 import { SheetOptions } from "../src/engine/sheet";
 import { definitionLines, findSheets, readProperties } from "../src/sheets";
 
@@ -33,4 +33,8 @@ test("exchange rate responses are checked", () => {
 	assert.throws(() => parseRates({ result: "error" }));
 	assert.throws(() => parseRates(null));
 	assert.throws(() => parseRates({ result: "success", rates: {} }));
+	assert.deepEqual(parseCryptoRates({ data: { currency: "USD", rates: { BTC: "0.00001", ETH: "x", SOL: "0", EUR: "0.9" } } }), { BTC: 0.00001 });
+	assert.throws(() => parseCryptoRates({ data: { currency: "EUR", rates: { BTC: "1" } } }));
+	assert.throws(() => parseCryptoRates({ data: { currency: "USD", rates: {} } }));
+	assert.throws(() => parseCryptoRates("<html>"));
 });

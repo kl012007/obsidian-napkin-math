@@ -9,7 +9,7 @@ test("every example in the README gives an answer", () => {
 	for (const row of table) {
 		const examples = [...row.matchAll(/`([^`]+)`/g)].map((m) => m[1]!).filter((e) => !/^[+×]$/.test(e));
 		const results = evaluateSheet(["$10", ...examples], {
-			markdown: false, decimals: 2, commaDecimal: false, dollar: "USD", dayFirst: false, rates: { EUR: 0.8, TRY: 40 }, now: () => new Date(2026, 2, 4, 10),
+			markdown: false, decimals: 2, commaDecimal: false, dollar: "USD", dayFirst: false, rates: { EUR: 0.8, TRY: 40, BTC: 0.00001 }, now: () => new Date(2026, 2, 4, 10),
 		});
 		examples.forEach((e, i) => {
 			const r = results[i + 1]!;

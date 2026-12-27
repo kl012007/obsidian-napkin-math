@@ -129,6 +129,8 @@ test("units people define", () => {
 	assert.deepEqual(run("1 inch = 2.54 cm\n2 inches\n1 usd = 40 tl\n1 total = 5 km\n1 thing = 5\n1 warm = 20 C\nkm = new unit"),
 		["2.54 cm", "2 in", '"usd" is a currency, so its value comes from exchange rates', 'A unit can\'t be called "total"', 'A unit needs a size, such as "20 lb"', "A temperature can't be the size of a unit", '"km" already means something']);
 	assert.deepEqual(run("$5\n1 crate = 24 kg\n+ $1\ntotal"), ["$5.00", "24 kg", "$6.00", "$11.00"]);
+	assert.deepEqual(run("1 lunch = $8\n$20 lunch\nLunch $20\n$20 for lunch + $5 for coffee\n2 lunches with Sam\n$40 in lunches\nlunch * 2"),
+		["$8.00", "$20.00", "$20.00", "$25.00", "2 lunches", "5 lunches", ""], "a word that is also a unit can still be just a word");
 	assert.deepEqual(run("40 lb in watermelons"), [""], "a unit stays in its own sheet");
 });
 
@@ -138,6 +140,41 @@ test("definitions note", () => {
 	assert.deepEqual(run("$100 + vat\nhourly rate * 3\n48 kg in crates\nbig crate in kg\nrent * 2\nvat = 10%\n$100 + vat\nhourly rate += $5\ntotal", { shared }),
 		["$120.00", "$150.00", "2 crates", "48 kg", "", "10%", "$110.00", "$55.00", "$435.00"]);
 	assert.deepEqual(run("$100 + vat", { shared }), ["$120.00"], "one sheet can't change another");
+});
+
+test("conditions", () => {
+	assert.deepEqual(run("earnings = $45k\nif earnings > $30k then tax = 20% else tax = 5%\nMy tax: earnings * tax"), ["$45,000.00", "20%", "$9,000.00"]);
+	assert.deepEqual(run("income = $35k\nexpenses = $21.5k\nprofitable = true if income > expenses\ninsolvent = false unless expenses > income\nrich = true if income > $1M").slice(2), ["true", "false", "false"]);
+	assert.deepEqual(run("BMI = 24\nBMI < 18.5\nhealthy = BMI >= 18.5 and BMI < 25\nnot healthy\nBMI < 18 or healthy\nhealthy && BMI != 24\nif healthy then 1 else 2"), ["24", "false", "true", "false", "true", "false", "1"]);
+	assert.deepEqual(run("cost = $500\ndiscount = true\nif discount then cost = cost - 10%\ncost\nif not discount then cost = $1\ncost"), ["$500.00", "true", "$450.00", "$450.00", "", "$450.00"]);
+	assert.deepEqual(run("n = 4\nfee = $5 if n > 3 else $8\nfee = if n = 5 then $1 else if n = 4 then $2 else $3\nfee += $1 if n > 9\nfee"), ["4", "$5.00", "$2.00", "", "$2.00"]);
+	const single: [string, string][] = [
+		["20 km == 20,000 m", "true"], ["11:30 am < 9:30 am", "false"], ["0.1 + 0.2 == 0.3", "true"], ["$20 > €10", "true"], ["today < Dec 25", "true"], ["50% ≥ 0.5", "true"], ["(5 > 3) == true", "true"],
+		["5 km > 3 kg", "Can't convert kg to km"], ["true > false", "true and false can only equal each other"], ["(5 > 3) + 1", "That doesn't work with true or false"], ["today > 5", "A date can only be compared with a date"],
+		["if rent > 5 then 10", ""], ["5 > lunch", ""], ["1 < 2 < 3", ""], ["5 and 3", ""], ["True", ""], ["$50 if it rains", "$50.00"], ["$5 or $6", ""], ["true cost $50", "$50.00"], ["5! == 120", "true"],
+	];
+	for (const [line, want] of single) assert.deepEqual(run(line), [want], line);
+});
+
+test("timestamps and ISO dates", () => {
+	const single: [string, string][] = [
+		["April 1, 2019 to timestamp", "1554066000"], ["April 1, 2019 3:30pm as iso8601", "2019-04-01T15:30:00+03:00"], ["today as iso", "2026-03-04"], ["now in London as iso", "2026-03-04T07:30:00Z"],
+		["1559740303 to date", "Wed, Jun 5, 2019, 4:11 PM"], ["1733823083000 to date", "Tue, Dec 10, 2024, 12:31 PM"], ["fromunix(1446587186)", "Wed, Nov 4, 2015, 12:46 AM"], ["current timestamp", "1772609400"], ["now as unix time", "1772609400"],
+		["2019-04-01T15:30:00", "Mon, Apr 1, 2019, 3:30 PM"], ["2019-04-01T15:30:00Z", "Mon, Apr 1, 2019, 6:30 PM"], ["2019-04-01T15:30:00-05:00 to timestamp", "1554150600"], ["2019-04-01T25:30", "That time doesn't exist"], ["1,200 to date", "1,200"], ["$1,200 to date", "$1,200.00"],
+	];
+	for (const [line, want] of single) assert.deepEqual(run(line), [want], line);
+});
+
+test("cryptocurrencies", () => {
+	const rates = { ...base.rates, BTC: 0.00001, ETH: 0.0004 };
+	assert.deepEqual(run("0.5 BTC in USD\n$250 in btc\n1 bitcoin in ETH\n€80 in ether\n50,000 sats in $\n$1 in satoshis\n1 BTC / 3\n1 ETH in sats", { rates }),
+		["$50,000.00", "0.0025 BTC", "40 ETH", "0.04 ETH", "$50.00", "1,000 satoshis", "0.33333333 BTC", "2,500,000 satoshis"]);
+	const used: string[] = [];
+	run("$5 + $5\n$5 in EUR", { rates, onRateUsed: (u) => used.push(u.id) });
+	assert.deepEqual([...new Set(used)], ["EUR"], "prices are only asked for when used");
+	run("1 btc in usd", { rates, onRateUsed: (u) => used.push(u.id) });
+	assert.equal(used.pop(), "BTC");
+	assert.deepEqual(run("Ada $5\nlink $3\n5 dot"), ["$5.00", "$3.00", "5"]);
 });
 
 test("markdown notes", () => {
@@ -153,7 +190,7 @@ test("decimal comma and day-first dates", () => {
 });
 
 test("never throws and stays fast on arbitrary text", () => {
-	const bits = ["5", "$", "%", "in", "to", "km", "(", ")", "of", "what", "is", "rent", "=", ":", "+", "/", "^", "3pm", "today", "Tokyo", "as", "a", "1,2", "!", "½", "and", "total", "per", "-", "²", "\\", "[[x]]"];
+	const bits = ["5", "$", "%", "in", "to", "km", "(", ")", "of", "what", "is", "rent", "=", ":", "+", "/", "^", "3pm", "today", "Tokyo", "as", "a", "1,2", "!", "½", "and", "total", "per", "-", "²", "\\", "[[x]]", ">", "==", "if", "then", "else", "or", "not", "true", "#food", "nearest", "ago", "before", "root", "log", "at", "π", "timestamp", "btc", "new unit"];
 	let seed = 7;
 	const next = () => (seed = (seed * 48271) % 2147483647);
 	const lines = Array.from({ length: 20000 }, () => Array.from({ length: 1 + (next() % 8) }, () => bits[next() % bits.length]).join(next() % 3 ? " " : ""));
@@ -174,8 +211,8 @@ test("adding and subtracting leaves no noise behind", () => {
 });
 
 test("a unit it doesn't know is not skipped when converting", () => {
-	assert.deepEqual(run("1 btc in usd"), ['Don\'t know the unit "btc"']);
-	assert.deepEqual(run("5 dogecoin to €"), ['Don\'t know the unit "dogecoin"']);
+	assert.deepEqual(run("1 dinar in usd"), ['Don\'t know the unit "dinar"']);
+	assert.deepEqual(run("5 pepecoin to €"), ['Don\'t know the unit "pepecoin"']);
 	assert.deepEqual(run("3 foo in km"), ['Don\'t know the unit "foo"']);
 	assert.deepEqual(run("$20 lunch in eur"), ["€16.00"]);
 	assert.deepEqual(run("20 usd lunch in eur"), ["€16.00"]);

@@ -12,6 +12,7 @@ export interface Unit {
 	one: string;
 	many: string;
 	currency?: boolean;
+	crypto?: boolean;
 	/** For units people define: what one of them is. */
 	of?: { n: number; terms: Term[] };
 }
@@ -180,12 +181,18 @@ const CODES = ("AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF 
 	"MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE " +
 	"SOS SRD SSP STN SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWL").split(" ");
 /** Codes that are safe to accept in lowercase. The rest ("all", "top", "pen") look like English words. */
-const LOWER_OK = new Set("usd eur gbp jpy chf cad aud nzd cny inr try krw sek nok dkk pln brl mxn zar rub aed sar ils hkd sgd".split(" "));
+const LOWER_OK = new Set("usd eur gbp jpy chf cad aud nzd cny inr try krw sek nok dkk pln brl mxn zar rub aed sar ils hkd sgd btc eth xrp doge ltc bch usdt usdc".split(" "));
 
 const currencies = new Map<string, Unit>();
 for (const code of CODES) {
 	currencies.set(code, { id: code, dims: { C: 1 }, factor: 1, one: code, many: code, currency: true });
 }
+
+/** Traded on Coinbase, where their prices come from. */
+export const CRYPTO = "BTC ETH SOL XRP ADA DOGE LTC BCH DOT LINK AVAX XLM UNI ATOM SHIB USDT USDC".split(" ");
+for (const code of CRYPTO) currencies.set(code, { id: code, dims: { C: 1 }, factor: 1, one: code, many: code, currency: true, crypto: true });
+const bitcoin: Term[] = [{ unit: currencies.get("BTC")!, pow: 1 }];
+alias("satoshi,satoshis,sats", [{ unit: { id: "satoshi", dims: { C: 1 }, factor: 1, one: "satoshi", many: "satoshis", of: { n: 1e-8, terms: bitcoin } }, pow: 1 }]);
 
 /** Symbols people type, longest first so "US$" is not read as "$". */
 export const SYMBOLS: [string, string][] = [
@@ -196,6 +203,7 @@ export const SYMBOLS: [string, string][] = [
 const CURRENCY_WORDS: Record<string, string> = {
 	dollar: "$", dollars: "$", bucks: "$", euro: "EUR", euros: "EUR", sterling: "GBP", quid: "GBP", yen: "JPY", yuan: "CNY",
 	lira: "TRY", tl: "TRY", rupee: "INR", rupees: "INR", won: "KRW", franc: "CHF", francs: "CHF", zloty: "PLN", "zł": "PLN", peso: "MXN", pesos: "MXN",
+	bitcoin: "BTC", bitcoins: "BTC", ethereum: "ETH", ether: "ETH", solana: "SOL", dogecoin: "DOGE", dogecoins: "DOGE", litecoin: "LTC", litecoins: "LTC",
 };
 export const ZERO_DECIMAL = new Set(["JPY", "KRW", "VND", "CLP", "ISK", "UGX", "XAF", "XOF", "XPF", "PYG", "RWF", "KMF", "DJF", "GNF", "BIF", "VUV"]);
 
