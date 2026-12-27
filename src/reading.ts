@@ -2,11 +2,26 @@ import { CachedMetadata, MarkdownPostProcessorContext, MarkdownRenderChild, Mark
 import { createAnswer } from "./answer";
 import type { LineResult } from "./engine/sheet";
 import type NapkinMathPlugin from "./main";
+import { TAG } from "./engine/lexer";
 import { Block, letters, matchBlocks, sourceText } from "./match";
 import { readProperties } from "./sheets";
 
+const TAGS = new RegExp(`(^|\\s)(${TAG})`, "gu");
+
+/** Obsidian indexes the tags in a note but not in a code block, so only a note's tags are links. */
+function addText(source: HTMLElement, text: string, links: boolean): void {
+	let from = 0;
+	for (const m of links ? text.matchAll(TAGS) : []) {
+		const at = m.index! + m[1]!.length;
+		source.appendText(text.slice(from, at));
+		source.createEl("a", { cls: "tag", href: m[2]!, text: m[2]! });
+		from = at + m[2]!.length;
+	}
+	source.appendText(text.slice(from));
+}
+
 /** Lays out source lines with their answers in a right-hand column. */
-function renderRows(parent: HTMLElement, lines: string[], results: LineResult[], onTap?: (line: number) => void): void {
+function renderRows(parent: HTMLElement, lines: string[], results: LineResult[], onTap?: (line: number) => void): void { // a calc block passes onTap, a note does not
 	const table = parent.createDiv({ cls: "napkin-sheet" });
 	lines.forEach((line, i) => {
 		const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
@@ -15,7 +30,7 @@ function renderRows(parent: HTMLElement, lines: string[], results: LineResult[],
 		else if (/^\s*\/\//.test(line)) row.addClass("is-comment");
 		const source = row.createSpan({ cls: "napkin-source" });
 		const comment = heading ? null : /^(.*?\S)(\s+\/\/.*)$/.exec(line);
-		source.appendText(heading ? heading[1]! : comment ? comment[1]! : line || "\u00a0");
+		addText(source, heading ? heading[1]! : comment ? comment[1]! : line || "\u00a0", !onTap);
 		if (comment) source.createSpan({ cls: "napkin-comment", text: comment[2] });
 		const result = results[i];
 		if (result?.text) row.appendChild(createAnswer(parent.ownerDocument, result));

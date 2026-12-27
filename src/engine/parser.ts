@@ -10,12 +10,15 @@ export interface Context {
 	options: Options;
 	names: Name[];
 	previous?: Value;
-	aggregate: (kind: Aggregate) => Value;
+	/** With tags, only lines that have one of them count. */
+	aggregate: (kind: Aggregate, tags?: string[]) => Value;
 }
 export interface Result {
 	value: Value;
 	/** Set when the whole expression is just "total", "average" and so on. */
 	aggregate?: Aggregate;
+	/** Set with `aggregate` for "total of #food". */
+	tagged?: boolean;
 }
 
 const FUNCTIONS: Record<string, (n: number) => number> = {
@@ -191,12 +194,9 @@ class Parser {
 	}
 
 	run(): Result {
-		const only = this.tokens.length === 1 || (this.tokens.length === 2 && this.is("grand"));
-		if (only) {
-			const kind = this.aggregateWord();
-			if (kind && this.i === this.tokens.length) return { value: this.ctx.aggregate(kind), aggregate: kind };
-			this.i = 0;
-		}
+		const kind = this.aggregateWord(), tags = kind && this.tags();
+		if (kind && this.i === this.tokens.length) return { value: this.ctx.aggregate(kind, tags), aggregate: kind, tagged: !!tags };
+		this.i = 0;
 		if (this.phrase("what", "is") || this.take("whats")) this.take("the");
 		// "mon" alone is more likely half a word than a day.
 		if (this.tokens.length === 1 && this.t?.type === "word" && WEEKDAYS.includes(this.t.text)) fail();
@@ -211,6 +211,20 @@ class Parser {
 		if (t?.type !== "word" || !AGGREGATES[t.text]) return undefined;
 		this.i++;
 		return AGGREGATES[t.text];
+	}
+
+	/** The tags in "total of #food and #drinks" */
+	private tags(): string[] | undefined {
+		const start = this.i, tags: string[] = [];
+		this.take("of", "for");
+		for (;;) {
+			const at = this.i;
+			if (tags.length) this.take(",", "and");
+			if (this.t?.type !== "tag") { this.i = tags.length ? at : start; break; }
+			tags.push(this.t.tag);
+			this.i++;
+		}
+		return tags.length ? tags : undefined;
 	}
 
 	// ------------------------------------------------ phrases and conversions
@@ -626,7 +640,7 @@ class Parser {
 
 	private word(w: string): Value {
 		const kind = this.peek()?.text === "(" ? undefined : this.aggregateWord();
-		if (kind) return this.ctx.aggregate(kind);
+		if (kind) return this.ctx.aggregate(kind, this.tags());
 		if (this.take("prev", "previous", "above", "ans")) return this.ctx.previous ?? fail();
 		if (this.take("pi")) return qty(Math.PI);
 		if (this.take("tau")) return qty(2 * Math.PI);

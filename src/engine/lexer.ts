@@ -14,6 +14,7 @@ export type Token = {
 	| { type: "op" }
 	| { type: "word" }
 	| { type: "unknown" }
+	| { type: "tag"; tag: string }
 	| { type: "value"; value: Value }
 	| { type: "date"; value: DateValue }
 	| { type: "clock"; h: number; m: number; s: number }
@@ -104,6 +105,10 @@ const SYMBOL = new RegExp(`^(?:${SYMBOLS.map(([symbol]) => symbol.replace("$", "
 const SYMBOL_CODES = new Map(SYMBOLS);
 const PHRASE = new RegExp(`^(?:${PHRASE_UNITS.join("|")})(?![\\p{L}\\p{Nd}])`, "iu");
 
+/** A tag as Obsidian reads it: "#food" or "#trip/hotel", but not "#1". */
+export const TAG = "#([\\p{L}\\p{M}\\p{N}_/-]*[\\p{L}_/-][\\p{L}\\p{M}\\p{N}_/-]*)";
+const TAG_HERE = new RegExp(`^${TAG}`, "u");
+
 export interface Name { name: string; value: Value }
 
 /** `names` are the sheet's variables and labels, longest first. */
@@ -167,6 +172,8 @@ export function tokenize(src: string, names: Name[], o: Options): Token[] {
 				continue;
 			}
 		}
+		const tag = ch === "#" ? TAG_HERE.exec(rest) : null;
+		if (tag) { push(tag[0].length, { type: "tag", tag: tag[1]!.toLowerCase() }); continue; }
 		const symbol = SYMBOL.exec(rest)?.[0];
 		if (symbol && (boundary || !/[A-Z]/.test(symbol))) {
 			push(symbol.length, { type: "money", terms: [{ unit: currency(SYMBOL_CODES.get(symbol)!, o.dollar)!, pow: 1 }] });

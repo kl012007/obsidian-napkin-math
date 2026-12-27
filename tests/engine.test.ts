@@ -103,6 +103,16 @@ test("totals", () => {
 	assert.deepEqual(run("4\n6\ntotal * 10%"), ["4", "6", "1"]);
 });
 
+test("tags", () => {
+	const lines = "$20 lunch #food\n#home $300 rent\n$30 dinner #Food/out #home\n";
+	assert.deepEqual(run(`${lines}total of #food\naverage #home\ncount of #food\ntotal of #food and #home\ntotal`),
+		["$20.00", "$300.00", "$30.00", "$50.00", "$165.00", "2", "$350.00", "$350.00"]);
+	assert.deepEqual(run(`${lines}Food: total of #food\nfood * 2\ntotal of #food / 2`).slice(3), ["$50.00", "$100.00", "$25.00"]);
+	assert.deepEqual(run("$5 #a\ntotal of #b"), ["$5.00", "No amounts above are tagged #b"]);
+	assert.deepEqual(run("#food\nRent #home: $5\nrent * 2\n5 #1\n# 5 + 5\nx = 4 #n\nx"), ["", "$5.00", "$10.00", "", "", "4", "4"]);
+	assert.deepEqual(run("- Milk $3 #food\n- [ ] Tea $2 #food\n**Food:** total of #food", { markdown: true }), ["$3.00", "$2.00", "$5.00"]);
+});
+
 test("markdown notes", () => {
 	const md = { markdown: true };
 	assert.deepEqual(run("- Rent: $5\n- [x] Milk $3\n1. Eggs $2\n**Total:** total\n> 2 + 2", md), ["$5.00", "$3.00", "$2.00", "$10.00", "4"]);

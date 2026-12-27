@@ -1,4 +1,4 @@
-import { Name, isReserved } from "./lexer";
+import { Name, TAG, isReserved } from "./lexer";
 import { Aggregate, evaluate } from "./parser";
 import { CalcError, Options, Quantity, Value, add, dimsOf, divide, format, qty, sameDims } from "./value";
 
@@ -12,7 +12,7 @@ export interface LineResult {
 	isTotal?: boolean;
 }
 
-interface Row { kind: "blank" | "break" | "text" | "item" | "sum"; value?: Value }
+interface Row { kind: "blank" | "break" | "text" | "item" | "sum"; value?: Value; tags?: string[] }
 
 export interface SheetOptions extends Options {
 	/** True for whole notes, where "- " starts a list item rather than a subtraction. */
@@ -31,6 +31,23 @@ function clean(line: string, markdown: boolean): string {
 	return s.replace(/\s*=\s*$/, "").trim();
 }
 
+const TAGS = new RegExp(`(^|\\s)${TAG}`, "gu");
+
+/** Takes the tags off a line. The ones it asks about, as in "total of #food", stay where they are. */
+function splitTags(line: string): { text: string; tags: string[] } {
+	const tags: string[] = [];
+	let askedTo = -1;
+	const text = line.replace(TAGS, (all: string, space: string, tag: string, at: number) => {
+		const before = line.slice(0, at);
+		const asked = /(?:^|[^\p{L}])(?:total|sum|subtotal|average|avg|mean|count)(?:\s+(?:of|for))?$/iu.test(before) ||
+			(askedTo >= 0 && /^\s*(?:,|and)?$/i.test(line.slice(askedTo, at)));
+		if (asked) { askedTo = at + all.length; return all; }
+		tags.push(tag.toLowerCase());
+		return space;
+	});
+	return { text: text.trim(), tags };
+}
+
 /** Works out every line of a sheet from top to bottom. */
 export function evaluateSheet(lines: string[], o: SheetOptions): LineResult[] {
 	const names = new Map<string, Value>();
@@ -42,13 +59,13 @@ export function evaluateSheet(lines: string[], o: SheetOptions): LineResult[] {
 		names.set(name.toLowerCase().replace(/\s+/g, " "), value);
 		sorted = [...names].map(([n, v]) => ({ name: n, value: v })).sort((a, b) => b.name.length - a.name.length);
 	};
-	const aggregate = (kind: Aggregate): Value => summarize(rows, kind, o);
+	const aggregate = (kind: Aggregate, tags?: string[]): Value => (tags ? summarizeTagged(rows, kind, tags, o) : summarize(rows, kind, o));
 
 	return lines.map((raw): LineResult => {
 		const heading = /^\s*#{1,6}\s/.test(raw) || /^\s*(-{3,}|={3,}|\*{3,})\s*$/.test(raw);
 		if (heading) { rows.push({ kind: "break" }); return {}; }
 		if (!raw.trim()) { rows.push({ kind: "blank" }); return {}; }
-		const src = clean(raw, o.markdown);
+		const { text: src, tags } = splitTags(clean(raw, o.markdown));
 		if (!src || src.startsWith("#")) { rows.push({ kind: "text" }); return {}; }
 
 		let name: string | undefined, body = src, assigned = false, op: string | undefined;
@@ -71,7 +88,7 @@ export function evaluateSheet(lines: string[], o: SheetOptions): LineResult[] {
 			const isTotal = result.aggregate === "sum" || result.aggregate === "grand";
 			const usable = !!name && (assigned || !isReserved(name, o.dollar));
 			if (usable) define(name!, result.value);
-			rows.push(isTotal ? { kind: "sum", value: result.value } : result.aggregate ? { kind: "text" } : { kind: "item", value: result.value });
+			rows.push(result.aggregate ? (isTotal && !result.tagged ? { kind: "sum", value: result.value } : { kind: "text" }) : { kind: "item", value: result.value, tags });
 			previous = result.value;
 			return { text, value: result.value, name: usable ? name : undefined, isTotal };
 		} catch (e) {
@@ -100,6 +117,18 @@ function summarize(rows: Row[], kind: Aggregate, o: Options): Value {
 			if (row.kind === "sum" && kind === "sum") { collect(row); break; }
 		}
 	}
+	return combine(values, kind, o);
+}
+
+/** Adds up every line above with one of the tags. "#food" includes "#food/lunch", as it does in Obsidian's search. */
+function summarizeTagged(rows: Row[], kind: Aggregate, tags: string[], o: Options): Value {
+	const has = (row: Row) => row.kind === "item" && row.tags?.some((t) => tags.some((want) => t === want || t.startsWith(`${want}/`)));
+	const values = rows.filter(has).map((row) => row.value).filter((v): v is Quantity => v?.type === "quantity");
+	if (!values.length) throw new CalcError(`No amounts above are tagged ${tags.map((t) => `#${t}`).join(" or ")}`, true);
+	return combine(values, kind, o);
+}
+
+function combine(values: Quantity[], kind: Aggregate, o: Options): Value {
 	// Money wins, then the first unit used. Lines that measure something else are left out.
 	const money = values.find((v) => sameDims(dimsOf(v.terms), { C: 1 }));
 	const lead = money ?? values.find((v) => v.terms.length);
